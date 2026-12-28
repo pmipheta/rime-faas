@@ -78,7 +78,7 @@ def _client(url: str, token: str) -> Iterator[httpx.Client]:
         )
 
 
-def _read_project_env(start: Path | None = None) -> dict[str, str]:
+def _ancestor_env_values(start: Path | None = None) -> dict[str, str]:
     """Read RIME_* values from the nearest .env at or above the directory."""
     directory = (Path.cwd() if start is None else Path(start)).resolve()
     for candidate in (directory, *directory.parents):
@@ -88,6 +88,13 @@ def _read_project_env(start: Path | None = None) -> dict[str, str]:
                 return parse_dotenv(env_path.read_text(encoding="utf-8"))
             except OSError:
                 return {}
+    return {}
+
+
+def _read_project_env(start: Path | None = None) -> dict[str, str]:
+    values = _ancestor_env_values(start)
+    if values:
+        return values
     # Outside the checkout, an editable install can still use the checkout's .env.
     root = resolve_project_root()
     if root is not None:

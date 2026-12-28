@@ -6,18 +6,26 @@ import pytest
 from typer.testing import CliRunner
 
 from rime_faas import __version__
+from rime_faas import cli as cli_module
 from rime_faas.cli import app
 from rime_faas.local import LocalStack, LocalStackError
 from tests.api_helpers import ADMIN_TOKEN, CODE
 
 runner = CliRunner()
 ENV = {"RIME_URL": "http://cli.test", "RIME_ADMIN_TOKEN": ADMIN_TOKEN}
+ORIGINAL_READ_PROJECT_ENV = cli_module._read_project_env
+
+
+def enable_real_project_env(monkeypatch):
+    monkeypatch.setattr("rime_faas.cli._read_project_env", ORIGINAL_READ_PROJECT_ENV)
 
 
 @pytest.fixture(autouse=True)
 def _clear_rime_env(monkeypatch):
     for key in ("RIME_URL", "RIME_ADMIN_TOKEN", "RIME_PORT"):
         monkeypatch.delenv(key, raising=False)
+    # Keep tests independent of an ambient .env in the developer's checkout.
+    monkeypatch.setattr("rime_faas.cli._read_project_env", lambda start=None: {})
     monkeypatch.setattr("rime_faas.cli.resolve_project_root", lambda: None)
 
 
@@ -83,6 +91,7 @@ def make_checkout(root: Path) -> Path:
 
 
 def test_cli_uses_project_dotenv_and_compose_port_from_subdirectory(tmp_path, monkeypatch):
+    enable_real_project_env(monkeypatch)
     (tmp_path / ".env").write_text(
         "RIME_ADMIN_TOKEN=dotenv-admin\nRIME_PORT=17001\n", encoding="utf-8"
     )
@@ -115,6 +124,8 @@ def test_cli_falls_back_to_editable_checkout_dotenv_outside_repo(tmp_path, monke
     project = tmp_path / "my-function"
     project.mkdir()
     monkeypatch.chdir(project)
+    enable_real_project_env(monkeypatch)
+    monkeypatch.setattr("rime_faas.cli._ancestor_env_values", lambda start=None: {})
     monkeypatch.setattr("rime_faas.cli.resolve_project_root", lambda: repo)
 
     requests = install(monkeypatch, lambda request: httpx.Response(200, json=[]))
@@ -125,6 +136,7 @@ def test_cli_falls_back_to_editable_checkout_dotenv_outside_repo(tmp_path, monke
 
 
 def test_env_and_flags_override_dotenv(tmp_path, monkeypatch):
+    enable_real_project_env(monkeypatch)
     (tmp_path / ".env").write_text(
         "RIME_ADMIN_TOKEN=dotenv-token\nRIME_URL=http://dotenv.test\n", encoding="utf-8"
     )

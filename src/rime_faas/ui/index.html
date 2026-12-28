@@ -68,6 +68,9 @@
         <a class="nav-link" href="#functions" data-nav="functions">
           <svg class="icon" aria-hidden="true"><use href="#i-function"></use></svg><span>Functions</span>
         </a>
+        <a class="nav-link" href="#deploy" id="deploy-nav" data-nav="deploy" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span>Deploy</span>
+        </a>
         <a class="nav-link" href="#invocations" data-nav="invocations">
           <svg class="icon" aria-hidden="true"><use href="#i-invocations"></use></svg><span>Invocations</span>
         </a>
@@ -150,6 +153,14 @@
           <div class="access-strip" id="access-strip" data-mode="loading" role="status">
             <span class="access-strip-icon" id="access-strip-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
             <p><strong id="access-title">Connecting to controller</strong><span id="access-text">Reading system state…</span></p>
+          </div>
+
+          <div class="demo-banner" id="demo-banner" hidden role="note">
+            <span class="demo-banner-icon"><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg></span>
+            <div>
+              <p class="demo-banner-text"><strong>This is a read-only demo</strong> — deploy functions with the CLI/API.</p>
+              <p class="demo-banner-hint">You can still invoke the seeded public functions below. To publish your own, run <code>rime deploy hello --code ./handler.py</code> on a controller where admin is enabled.</p>
+            </div>
           </div>
 
           <section class="stats" aria-label="Overview statistics">
@@ -241,6 +252,120 @@
                   </div>
                   <p class="invoke-result-id" id="invoke-result-id"></p>
                 </div>
+              </aside>
+            </div>
+          </section>
+
+          <section class="content-section deploy-section" id="deploy" aria-labelledby="deploy-title" hidden>
+            <div class="section-head">
+              <div>
+                <p class="kicker">Admin · publish</p>
+                <h2 id="deploy-title">Deploy a function</h2>
+                <p class="section-sub">Publish Python source or an OCI image. Every deploy creates a new immutable version; nothing runs until it is invoked.</p>
+              </div>
+            </div>
+            <div class="deploy-layout">
+              <form class="deploy-form" id="deploy-form" novalidate>
+                <div class="deploy-grid">
+                  <div class="deploy-field">
+                    <label class="field-label" for="deploy-name">Function name</label>
+                    <input class="text-input" id="deploy-name" name="name" type="text" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="hello" required>
+                    <p class="field-hint">1–40 lowercase letters, digits or hyphens; start and end with a letter or digit.</p>
+                  </div>
+                  <div class="deploy-field">
+                    <label class="field-label" for="deploy-source">Source</label>
+                    <div class="select-wrap">
+                      <select id="deploy-source" name="source">
+                        <option value="python">Python handler</option>
+                        <option value="image">OCI image</option>
+                      </select>
+                      <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                    <p class="field-hint">Python = paste handler.py · Image = reference an existing image.</p>
+                  </div>
+                </div>
+
+                <div class="deploy-field" id="deploy-code-field">
+                  <div class="field-head">
+                    <label class="field-label" for="deploy-code">Python handler.py</label>
+                    <span class="field-hint">must define handler(event, context)</span>
+                  </div>
+                  <textarea class="deploy-code" id="deploy-code" name="code" spellcheck="false" autocomplete="off" rows="10">def handler(event, context):
+    print("hello from", event.get("name", "world"))
+    return {"echo": event, "request_id": context["request_id"]}</textarea>
+                </div>
+
+                <div class="deploy-field" id="deploy-image-field" hidden>
+                  <label class="field-label" for="deploy-image">OCI image reference</label>
+                  <input class="text-input" id="deploy-image" name="image" type="text" autocomplete="off" spellcheck="false" placeholder="ghcr.io/owner/image:tag">
+                  <p class="field-hint">Listen on port 8080 and implement POST /invoke returning {"result": ...}.</p>
+                </div>
+
+                <div class="deploy-grid">
+                  <div class="deploy-field">
+                    <label class="field-label" for="deploy-description">Description <span class="field-hint">optional</span></label>
+                    <input class="text-input" id="deploy-description" name="description" type="text" maxlength="500" autocomplete="off" placeholder="What does this function do?">
+                  </div>
+                  <div class="deploy-field">
+                    <span class="field-label">Access</span>
+                    <label class="deploy-check deploy-check--compact">
+                      <input id="deploy-public" type="checkbox">
+                      <span>Public invoke — anyone may call it without a token (rate-limited)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <details class="deploy-advanced">
+                  <summary>Advanced settings</summary>
+                  <div class="deploy-grid deploy-grid--four">
+                    <div class="deploy-field">
+                      <label class="field-label" for="deploy-timeout">Timeout (s)</label>
+                      <input class="text-input" id="deploy-timeout" name="timeout" type="number" value="300" min="1" max="86400" step="1" inputmode="numeric">
+                    </div>
+                    <div class="deploy-field">
+                      <label class="field-label" for="deploy-idle-ttl">Idle TTL (s)</label>
+                      <input class="text-input" id="deploy-idle-ttl" name="idle_ttl" type="number" value="300" min="1" max="86400" step="1" inputmode="numeric">
+                    </div>
+                    <div class="deploy-field">
+                      <label class="field-label" for="deploy-memory">Memory (MB)</label>
+                      <input class="text-input" id="deploy-memory" name="memory" type="number" value="256" min="32" max="8192" step="1" inputmode="numeric">
+                    </div>
+                    <div class="deploy-field">
+                      <label class="field-label" for="deploy-cpu">CPU (cores)</label>
+                      <input class="text-input" id="deploy-cpu" name="cpu" type="number" value="0.5" min="0.05" max="8" step="0.05" inputmode="decimal">
+                    </div>
+                  </div>
+                  <label class="deploy-check">
+                    <input id="deploy-stateful" type="checkbox">
+                    <span>Stateful — attach a persistent /state volume; concurrency is fixed at 1</span>
+                  </label>
+                  <div class="deploy-field" id="deploy-state-domain-field" hidden>
+                    <label class="field-label" for="deploy-state-domain">State domain</label>
+                    <input class="text-input" id="deploy-state-domain" name="state_domain" type="text" value="local" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="local">
+                    <p class="field-hint">Worker state domain that owns the volume (local for Compose, vps for the hosted demo).</p>
+                  </div>
+                  <p class="field-hint deploy-advanced-hint">Need GPU, env vars, or custom concurrency? Use <code>rime deploy</code> or the API.</p>
+                </details>
+
+                <p class="field-error" id="deploy-error" role="alert" hidden></p>
+                <div class="deploy-actions">
+                  <button class="btn btn-primary" id="deploy-submit" type="submit">
+                    <svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg><span id="deploy-button-label">Deploy function</span>
+                  </button>
+                  <button class="btn btn-ghost" id="deploy-reset" type="button">Reset form</button>
+                  <p class="deploy-result" id="deploy-result" role="status" aria-live="polite" hidden></p>
+                </div>
+              </form>
+
+              <aside class="deploy-guide" id="deploy-guide" aria-label="Deploy tips">
+                <p class="kicker">How it works</p>
+                <h3>From code to a card in Functions</h3>
+                <ol>
+                  <li>Paste a Python handler that defines <code>handler(event, context)</code>, or point at an OCI image.</li>
+                  <li>Deploy creates a new immutable version. Nothing runs until it is invoked.</li>
+                  <li>Use the Invoke console or the function's HTTP URL. Logs appear in the invocation drawer.</li>
+                </ol>
+                <p class="deploy-guide-note">This form calls the same admin API as <code>rime deploy</code>. The public demo stays read-only because admin is disabled there.</p>
               </aside>
             </div>
           </section>

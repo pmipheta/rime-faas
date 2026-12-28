@@ -54,6 +54,61 @@ async def test_ui_assets_do_not_contain_tokens(tmp_path):
         assert (assets / "fonts" / "IBMPlexSans-Regular.woff2").is_file()
 
 
+async def test_demo_banner_and_admin_only_deploy_form_are_present(tmp_path):
+    async with running_app(tmp_path) as (client, app):
+        html = (await client.get("/ui/")).text
+        js = (await client.get("/ui/app.js")).text
+        css = (await client.get("/ui/styles.css")).text
+
+    assert 'id="demo-banner"' in html
+    assert "This is a read-only demo" in html
+    assert "deploy functions with the CLI/API" in html
+    assert 'id="deploy-nav" data-nav="deploy"' in html
+    assert (
+        'class="content-section deploy-section" id="deploy" aria-labelledby="deploy-title" hidden'
+        in html
+    )
+    for field in (
+        "deploy-form",
+        "deploy-name",
+        "deploy-source",
+        "deploy-code",
+        "deploy-image",
+        "deploy-description",
+        "deploy-timeout",
+        "deploy-idle-ttl",
+        "deploy-memory",
+        "deploy-cpu",
+        "deploy-stateful",
+        "deploy-state-domain",
+        "deploy-public",
+        "deploy-error",
+        "deploy-submit",
+        "deploy-reset",
+        "deploy-guide",
+    ):
+        assert f'id="{field}"' in html
+    assert "handler(event, context)" in html
+    assert "def handler(event, context):" in html
+
+    # Visibility is controlled by auth state: demo banner only in demo mode,
+    # deploy controls only after admin sign-in.
+    assert "demo-banner" in js
+    assert 'byId("demo-banner").hidden = mode !== "demo"' in js
+    assert 'byId("deploy").hidden = !state.auth.admin' in js
+    assert 'byId("deploy-nav").hidden = !state.auth.admin' in js
+    assert "async function submitDeploy" in js
+    assert 'method: "PUT"' in js
+    assert '"/v1/functions/" + encodeURIComponent(name)' in js
+    assert 'payload["code"]' in js or "payload.code" in js
+    assert "payload.state_domain" in js
+    assert "deploy-form" in js and "deploy-source" in js and "deploy-stateful" in js
+
+    assert ".demo-banner" in css
+    assert ".deploy-form" in css
+    assert ".deploy-grid" in css
+
+
 async def test_control_room_uses_dense_operations_overview(tmp_path):
     async with running_app(tmp_path) as (client, app):
         html = (await client.get("/ui/")).text

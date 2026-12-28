@@ -1,0 +1,106 @@
+{
+  "generated_at": "2026-12-28T01:59:19.432394+00:00",
+  "url": "http://127.0.0.1:16000",
+  "git_commit": "6d7cda7",
+  "engine_version": "0.1.0",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.14",
+    "cpu_count": 16
+  },
+  "function": {
+    "name": "rime-bench-6483ee75",
+    "timeout_seconds": 30,
+    "idle_ttl_seconds": 1.0,
+    "max_concurrency": 4
+  },
+  "params": {
+    "cold_runs": 5,
+    "warm_runs": 30,
+    "burst_size": 40
+  },
+  "cold": {
+    "scaled_to_zero_before_runs": 4,
+    "all_cold_start": true,
+    "total_ms": {
+      "count": 5,
+      "p50": 1955.072,
+      "p95": 2285.645,
+      "min": 1758.479,
+      "max": 2285.645,
+      "mean": 1988.535
+    },
+    "startup_ms": {
+      "count": 5,
+      "p50": 1895.348,
+      "p95": 2243.859,
+      "min": 1719.9,
+      "max": 2243.859,
+      "mean": 1930.177
+    },
+    "run_ms": {
+      "count": 5,
+      "p50": 6.634,
+      "p95": 9.417,
+      "min": 5.475,
+      "max": 9.417,
+      "mean": 7.36
+    }
+  },
+  "warm": {
+    "all_warm": true,
+    "warm_count": 30,
+    "total_ms": {
+      "count": 30,
+      "p50": 192.652,
+      "p95": 207.403,
+      "min": 161.783,
+      "max": 208.273,
+      "mean": 190.822
+    },
+    "run_ms": {
+      "count": 30,
+      "p50": 5.287,
+      "p95": 6.748,
+      "min": 3.82,
+      "max": 7.051,
+      "mean": 5.255
+    },
+    "client_round_trip_ms": {
+      "count": 30,
+      "p50": 211.703,
+      "p95": 236.766,
+      "min": 191.393,
+      "max": 237.852,
+      "mean": 212.595
+    }
+  },
+  "burst": {
+    "requests": 40,
+    "completed": 40,
+    "outstanding": 0,
+    "statuses": {
+      "succeeded": 40
+    },
+    "wall_seconds": 3.029,
+    "requests_per_second": 13.206,
+    "cold_starts": 3,
+    "warm_starts": 37,
+    "total_ms": {
+      "count": 40,
+      "p50": 2083.283,
+      "p95": 2478.054,
+      "min": 209.658,
+      "max": 2523.898,
+      "mean": 1774.209
+    },
+    "run_ms": {
+      "count": 40,
+      "p50": 7.823,
+      "p95": 20.903,
+      "min": 3.723,
+      "max": 21.525,
+      "mean": 10.284
+    }
+  }
+}

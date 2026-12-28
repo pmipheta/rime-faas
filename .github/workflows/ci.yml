@@ -131,8 +131,20 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Pull and deploy
+        env:
+          RIME_ADMIN_TOKEN: ${{ secrets.RIME_ADMIN_TOKEN }}
         run: |
           cd "$HOME/rime-faas"
+          if [ -z "$RIME_ADMIN_TOKEN" ]; then
+            echo "RIME_ADMIN_TOKEN repository secret is required for the VPS deployment" >&2
+            exit 1
+          fi
+          if grep -q '^RIME_ADMIN_TOKEN=' .env; then
+            sed -i "s|^RIME_ADMIN_TOKEN=.*|RIME_ADMIN_TOKEN=$RIME_ADMIN_TOKEN|" .env
+          else
+            printf '\nRIME_ADMIN_TOKEN=%s\n' "$RIME_ADMIN_TOKEN" >> .env
+          fi
+          chmod 600 .env
           IMAGE_TAG="sha-$GITHUB_SHA"
           if grep -q '^IMAGE_TAG=' .env; then
             sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=$IMAGE_TAG|" .env
@@ -160,10 +172,14 @@ jobs:
           exit 1
 
       - name: Smoke test public HTTPS
+        env:
+          RIME_ADMIN_TOKEN: ${{ secrets.RIME_ADMIN_TOKEN }}
         run: |
           for attempt in $(seq 1 30); do
             if curl -fsS https://rime.srv1971066.hstgr.cloud/v1/system > /dev/null; then
               echo "public HTTPS is up"
+              curl -fsS -H "Authorization: Bearer $RIME_ADMIN_TOKEN" https://rime.srv1971066.hstgr.cloud/v1/auth | grep -q '"admin":[[:space:]]*true'
+              echo "admin auth is up"
               exit 0
             fi
             echo "waiting for public HTTPS ($attempt/30)"

@@ -7,9 +7,9 @@
 
 ### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
 
-The public demo is **read-only with the admin API disabled**. A read-only demo banner makes this explicit, and the Deploy form is never shown. Anyone can browse functions, workers and ledgers, then invoke the four seeded public functions (`cron-next`, `markdown`, `short-links`, `site-health`) and watch live logs. `site-health` also runs automatically every five minutes from a durable schedule. No credentials are required and none are published in this repository.
+The hosted deployment at `rime.srv1971066.hstgr.cloud` keeps **public read and anonymous invoke for the four seeded public functions** (`cron-next`, `markdown`, `short-links`, `site-health`), and is also **admin-enabled for the project owner**: signing in with the admin token reveals the **admin-only Deploy form** (paste a Python `handler.py` or point at an OCI image, optionally make it public, and publish a new immutable version from the browser). The token is injected into the VPS `.env` from the `RIME_ADMIN_TOKEN` GitHub Actions secret; it is never stored in this repository. Visitors without a token still see public read-only mode.
 
-On an admin-enabled controller (for example your local `rime up` stack), signing in with the admin token reveals an **admin-only Deploy form**: paste a Python `handler.py` or point at an OCI image, optionally make it public, and publish a new immutable version from the browser. The public demo stays read-only because admin is disabled there.
+Admin-disabled deployments (for example with `RIME_ADMIN_DISABLED=true`) remain supported: they show a read-only demo banner, hide the sign-in control, never render the Deploy form, and reject admin routes. The seeded `site-health` function runs once daily at 00:00 UTC (07:00 Asia/Bangkok) from a durable cron schedule.
 
 ![Rime control room](docs/images/control-room.png)
 
@@ -99,11 +99,11 @@ The seeded functions are useful utilities, not hello-world placeholders:
 - `cron-next` — pass `{"expression":"0 9 * * MON-FRI","count":3}` to get the next runs in UTC. It supports lists, ranges, steps, month/weekday names and `@daily`/`@hourly` macros.
 - `markdown` — pass `{"text":"# Hello\n\n**Rime** works."}` to get safe rendered HTML plus character and word counts.
 - `short-links` — pass `{"action":"create","url":"https://example.com","alias":"docs"}`, `{"action":"resolve","code":"docs"}` or `{"action":"list"}`. Mappings persist in a real `/state` volume, so wait for `idle_ttl_seconds` (20 s on the demo functions), let the container vanish, and resolve the same code again.
-- `site-health` — checks uptime, latency, and TLS certificate days remaining for my public project sites (`rime`, `infra`, `shorten`). The demo seeder also creates a `*/5 * * * *` schedule for it, so it runs without a caller.
+- `site-health` — checks uptime, latency, and TLS certificate days remaining for my public project sites (`rime`, `infra`, `shorten`). The demo seeder ensures a `0 0 * * *` schedule for it (daily at 00:00 UTC / 07:00 Asia/Bangkok), so it runs without a caller.
 
 If the previous placeholder demo functions still exist with their original seed source (`hello`, `counter`, `slow-job`), the seeder retires them on startup. Custom functions with those names are left alone.
 
-The seeded schedule also runs on the live deployment. Its first automatic run after deployment was queued at 09:40:02 UTC on 2026-12-28 and finished with all three targets healthy; the next run followed five minutes later at 09:45:02 UTC. The pre-fire baseline recorded zero `site-health` invocations and no manual `site-health` call was made. [Live scheduler proof](docs/evidence/scheduled-site-health.txt).
+The scheduler was originally verified on the live deployment with a five-minute cadence: its first automatic run after deployment was queued at 09:40:02 UTC on 2026-12-28 and the next followed at 09:45:02 UTC, both with all three targets healthy. The seeded schedule is now daily at 00:00 UTC; the historical proof, including a zero-invocation baseline, is in [scheduled-site-health.txt](docs/evidence/scheduled-site-health.txt).
 
 ![Automatic site-health run in the invocation ledger](docs/images/site-health-run.png)
 
@@ -122,7 +122,7 @@ Run `rime --help` or `rime <command> --help` for every flag. The controller URL 
 | `rime functions [--json]` | List deployed functions. |
 | `rime delete NAME --yes` | Delete a function. |
 | `rime schedules [--json]` | List cron schedules and next run times. |
-| `rime schedule FUNC --cron "*/5 * * * *" [--event JSON \| --file FILE] [--disabled]` | Create a UTC cron schedule. |
+| `rime schedule FUNC --cron "0 0 * * *" [--event JSON \| --file FILE] [--disabled]` | Create a UTC cron schedule. |
 | `rime unschedule SCHEDULE_ID --yes` | Remove a schedule. |
 | `rime workers` | List registered workers. |
 | `rime version` | Print the CLI version. |
@@ -134,7 +134,7 @@ rime invoke cron-next --event '{"expression":"0 9 * * MON-FRI","count":3}'
 rime invoke markdown --event '{"text":"# Hello\n\n**Rime** works."}'
 rime invoke short-links --event '{"action":"create","url":"https://example.com","alias":"docs"}'
 rime deploy my-handler --code ./handler.py --timeout 60 --idle-ttl 30 --public-invoke
-rime schedule site-health --cron "*/5 * * * *"
+rime schedule site-health --cron "0 0 * * *"
 rime schedules
 ```
 
@@ -151,6 +151,23 @@ docker compose ps
 ```
 
 The controller is published on `127.0.0.1:${RIME_PORT:-16000}` (default `16000`; set `RIME_PORT` in `.env` to move it). `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
+
+### Hosted VPS deployment
+
+The hosted stack uses [docker-compose.prod.yml](docker-compose.prod.yml). GitHub Actions builds and pushes the images to GHCR, then a self-hosted runner on the VPS deploys `main`. It is **admin-enabled for the project owner** while keeping public metadata reads and anonymous invocation of public functions:
+
+- `RIME_ADMIN_TOKEN` is a GitHub Actions repository secret. The deploy workflow writes it into `~/rime-faas/.env` (mode 600) on the VPS; it is never committed. To rotate it, update the repository secret and re-run the deploy workflow.
+- `RIME_ADMIN_DISABLED=false` in the production Compose file. Anonymous visitors see public read-only mode; signing in with the admin token reveals Deploy, private invokes, payloads/logs and schedule management.
+- The seeded `site-health` schedule is daily at `0 0 * * *` UTC. On startup the seeder migrates the older `*/5 * * * *` seeded schedule in place while preserving whether it was enabled; custom schedules with their own payload are left alone.
+- Stateful functions deployed to the VPS must use `--state-domain vps` (the Compose worker advertises `vps`). OCI image functions must be pullable from a registry by the VPS worker (a local-only image tag from your laptop will not exist there).
+- Remote CLI:
+
+```powershell
+$env:RIME_URL = "https://rime.srv1971066.hstgr.cloud"
+$env:RIME_ADMIN_TOKEN = "<the repository RIME_ADMIN_TOKEN secret>"
+rime doctor
+rime deploy hello --code examples/hello/handler.py --public-invoke
+```
 
 ### Call the API directly
 
@@ -177,11 +194,11 @@ curl -N -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
 Schedules use standard five-field cron expressions in UTC. The admin API validates the expression and payload before saving, and computes the next run. A due schedule creates a normal queued invocation in the same ledger, so it is lease-fenced, retried and logged like any other job. Missed intervals are skipped rather than replayed in a burst.
 
 ```bash
-# Run site-health every five minutes
+# Run site-health once a day at 00:00 UTC
 curl -X POST http://127.0.0.1:16000/v1/schedules \
   -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"function":"site-health","cron":"*/5 * * * *","payload":{}}'
+  -d '{"function":"site-health","cron":"0 0 * * *","payload":{}}'
 
 # List, replace or remove schedules
 curl -H "Authorization: Bearer $RIME_ADMIN_TOKEN" http://127.0.0.1:16000/v1/schedules
@@ -196,14 +213,14 @@ curl -X DELETE -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
 Or from the CLI:
 
 ```bash
-rime schedule site-health --cron "*/5 * * * *"
+rime schedule site-health --cron "0 0 * * *"
 rime schedule markdown --cron "0 9 * * MON-FRI" --event '{"text":"Good morning"}'
 rime schedule markdown --cron "0 9 * * MON-FRI" --file event.json   # Windows PowerShell 5.1-safe
 rime schedules
 rime unschedule <schedule-id> --yes
 ```
 
-Schedules are admin-only; the public demo has admin disabled, so it exposes only the seeded schedule through the invocations it creates. Set `RIME_SCHEDULER_INTERVAL_SECONDS=0` to disable the scheduler loop (default 5 seconds).
+Schedules are admin-only; the hosted VPS exposes the seeded schedule through the invocations it creates and requires the owner's admin token for changes. Admin-disabled deployments reject schedule routes with `403`. Set `RIME_SCHEDULER_INTERVAL_SECONDS=0` to disable the scheduler loop (default 5 seconds).
 
 Sync invokes wait up to `RIME_SYNC_WAIT_SECONDS` and then return HTTP 202 with the invocation id; async invokes return 202 immediately. Both are durable. OpenAPI docs are at `/docs` on the controller. Full API details and auth modes: [docs/architecture.md](docs/architecture.md#data-visibility-and-auth).
 
@@ -248,7 +265,7 @@ The worker creates function Pods and optional stateful PVCs in the `rime` namesp
 - **Logs are append-only and capped** at 2,000 lines / 256 KiB per invocation with a truncation line. The final flush appends only missing lines, never replaces stored rows, so live SSE/CLI readers keep stable ids. Failed log reads preserve already uploaded logs; if a worker dies before its final upload, the last tail can be missing.
 - **Failed instance cleanup is retried in-process.** Worker stop failures for containers and Pods remain queued for the reaper loop. If a worker process disappears permanently, stale instances from its old id still need the next worker-start cleanup or manual removal.
 - **Single controller.** SQLite WAL is durable for this deployment; controller HA is not implemented. Workers scale horizontally.
-- **Not a hostile multi-tenant sandbox.** The Docker socket / pod-create permission is powerful; treat publishers as trusted. The public demo disables admin and serves only audited demo functions. See [docs/security.md](docs/security.md).
+- **Not a hostile multi-tenant sandbox.** The Docker socket / pod-create permission is powerful; treat publishers as trusted. The hosted VPS is admin-enabled for the owner, so keep the admin token secret; for an untrusted public showcase use `RIME_ADMIN_DISABLED=true` and serve only audited demo functions. See [docs/security.md](docs/security.md).
 - **Images tags are mutable.** Use digest references for reproducibility; UI marks tag-pinned vs digest-pinned images.
 - **No GPU hardware was available during development.** GPU scheduling/request paths are tested, GPU performance is not claimed. The public deployment runs CPU-only.
 - **Kubernetes specifics:** controller is one replica with a `Recreate` strategy; stateful functions are RWO/single-instance; a worker restart can leave pods from the old worker id for manual cleanup.
@@ -282,7 +299,7 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **345 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI plus easy-mode onboarding (`rime up`/`down` with injected Docker fakes, `.env` resolution and repair, `doctor`, functions and schedules), the admin-only browser deploy form and read-only demo banner, useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
+- **347 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI plus easy-mode onboarding (`rime up`/`down` with injected Docker fakes, `.env` resolution and repair, `doctor`, functions and schedules), the admin-only browser deploy form and read-only demo banner, useful demo handlers (cron, Markdown, link registry, site health) including in-place migration of the seeded daily schedule, legacy demo retirement and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed stateful persistence (count 1 → 2 with the then-seeded placeholder), logs and idle scale-to-zero.

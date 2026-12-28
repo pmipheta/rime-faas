@@ -7,7 +7,7 @@
 
 ### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
 
-The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the three seeded public functions (`hello`, `counter`, `slow-job`) and watch live logs. No credentials are required and none are published in this repository.
+The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the three seeded public functions (`cron-next`, `markdown`, `short-links`) and watch live logs. No credentials are required and none are published in this repository.
 
 ![Rime control room](docs/images/control-room.png)
 
@@ -67,9 +67,15 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `hello`, `counter`, and `slow-job` on startup. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
+Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `cron-next`, `markdown`, and `short-links` on startup. The dashboard fills in a matching example payload when you select a function. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
 
-The `counter` function writes a real `/state` volume; run it, wait for `idle_ttl_seconds` (20 s on the demo functions) to see it scale to zero, then run it again and the count continues. `slow-job` accepts `{"seconds": 4}` and streams progress.
+The seeded functions are useful utilities, not hello-world placeholders:
+
+- `cron-next` — pass `{"expression":"0 9 * * MON-FRI","count":3}` to get the next runs in UTC. It supports lists, ranges, steps, month/weekday names and `@daily`/`@hourly` macros.
+- `markdown` — pass `{"text":"# Hello\n\n**Rime** works."}` to get safe rendered HTML plus character and word counts.
+- `short-links` — pass `{"action":"create","url":"https://example.com","alias":"docs"}`, `{"action":"resolve","code":"docs"}` or `{"action":"list"}`. Mappings persist in a real `/state` volume, so wait for `idle_ttl_seconds` (20 s on the demo functions), let the container vanish, and resolve the same code again.
+
+If the previous placeholder demo functions still exist with their original seed source (`hello`, `counter`, `slow-job`), the seeder retires them on startup. Custom functions with those names are left alone.
 
 ### Use the CLI
 
@@ -79,8 +85,9 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 export RIME_ADMIN_TOKEN="<your admin token>"   # Windows PowerShell: $env:RIME_ADMIN_TOKEN="..."
-rime invoke hello --event '{"name":"world"}'
-rime invoke slow-job --event '{"seconds":3}' --async
+rime invoke cron-next --event '{"expression":"0 9 * * MON-FRI","count":3}'
+rime invoke markdown --event '{"text":"# Hello\n\n**Rime** works."}'
+rime invoke short-links --event '{"action":"create","url":"https://example.com","alias":"docs"}'
 rime logs <invocation-id>
 rime deploy my-handler --code ./handler.py --timeout 60 --idle-ttl 30 --public-invoke
 rime workers
@@ -183,10 +190,10 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **273 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, demo seeding and the operations-overview UI structure.
+- **278 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, useful demo handlers (cron, Markdown, link registry), legacy demo retirement and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
-- **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed counter (count 1 → 2), logs and idle scale-to-zero.
+- **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed stateful persistence (count 1 → 2 with the then-seeded placeholder), logs and idle scale-to-zero.
 - CI runs the unit + coverage gate, the real-Docker tests, builds/pushes three GHCR images, then deploys to the VPS on main with HTTP and HTTPS smoke tests.
 - Browser checks cover public, admin, read-only-demo and locked modes, wrong/correct admin sign-in, live invoke + SSE logs, restricted details and views from 390 px to 1440 px without document-level horizontal overflow. UI assets and fonts are local; no CDN requests.
 

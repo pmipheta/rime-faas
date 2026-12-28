@@ -33,6 +33,17 @@
     locked: "i-lock",
     loading: "i-lock"
   };
+  var INVOKE_EXAMPLES = {
+    "cron-next": { expression: "0 9 * * MON-FRI", count: 3 },
+    "markdown": {
+      text: "# Rime\n\nUseful **serverless** functions on a durable runtime.\n\n- cron expressions\n- markdown rendering\n- short links\n\n[Source](https://github.com/pmipheta/rime-faas)"
+    },
+    "short-links": {
+      action: "create",
+      url: "https://github.com/pmipheta/rime-faas",
+      alias: "rime-demo"
+    }
+  };
   var DEFAULT_AUTH_NOTE = "Enter the admin bearer token. It stays in this tab only and is never written to the page source.";
 
   var rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
@@ -52,6 +63,7 @@
     invocationQuery: "",
     statusFilter: "",
     selectedFunction: "",
+    eventDirty: false,
     lastInvocationId: "",
     signatures: { functions: "", composer: "", invocations: "", workers: "" },
     detailId: null,
@@ -681,6 +693,7 @@
         state.selectedFunction = "";
       }
       select.value = state.selectedFunction;
+      applyInvokeExample(state.selectedFunction);
       var hint = byId("composer-hint");
       if (!state.auth.read) {
         hint.textContent = "Sign in to invoke functions.";
@@ -695,6 +708,18 @@
       }
     }
     updateInvokeControls();
+  }
+
+  function applyInvokeExample(name) {
+    if (state.eventDirty) {
+      return;
+    }
+    var example = INVOKE_EXAMPLES[name];
+    var field = byId("invoke-event");
+    if (!example || !field) {
+      return;
+    }
+    field.value = JSON.stringify(example, null, 2);
   }
 
   function updateInvokeControls() {
@@ -934,6 +959,7 @@
         select.value = name;
       }
     }
+    applyInvokeExample(name);
     clearInvokeError();
     if (window.matchMedia && window.matchMedia("(max-width: 1120px)").matches) {
       byId("invoke-card").scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
@@ -1617,7 +1643,11 @@
     byId("invoke-form").addEventListener("submit", submitInvoke);
     byId("invoke-function").addEventListener("change", function (event) {
       state.selectedFunction = event.target.value;
+      applyInvokeExample(event.target.value);
       clearInvokeError();
+    });
+    byId("invoke-event").addEventListener("input", function () {
+      state.eventDirty = true;
     });
     byId("invoke-result-open").addEventListener("click", function () {
       if (state.lastInvocationId) {

@@ -23,6 +23,9 @@ async def test_root_redirects_to_ui_and_static_assets_are_public(tmp_path):
         assert js.status_code == 200
         assert "javascript" in js.headers["content-type"]
         assert "Every function" not in js.text
+        assert "INVOKE_EXAMPLES" in js.text
+        assert "cron-next" in js.text
+        assert "short-links" in js.text
         css = await client.get("/ui/styles.css")
         assert css.status_code == 200
         assert css.headers["content-type"].startswith("text/css")

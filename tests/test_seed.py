@@ -1,19 +1,40 @@
-from rime_faas.models import validate_python_source
+import re
+
+import pytest
+
+from rime_faas.models import PublishFunctionRequest, validate_python_source
 from rime_faas.seed import (
-    DEMO_COUNTER_CODE,
-    DEMO_HELLO_CODE,
-    DEMO_SLOW_CODE,
+    DEMO_CRON_CODE,
+    DEMO_MARKDOWN_CODE,
+    DEMO_SHORT_LINKS_CODE,
+    LEGACY_DEMO_CODES,
     seed_demo_functions,
 )
 from rime_faas.service import RimeService
 from tests.api_helpers import running_app
 from tests.conftest import build_settings
 
+SAMPLE_MARKDOWN = (
+    "# Hello\n\n"
+    "- **Bold** and `code`\n"
+    "- [Site](https://example.com)\n\n"
+    "```\n<script>x</script>\n```\n\n"
+    "> quoted\n\n"
+    "[bad](javascript:alert(1)) <script>alert(2)</script>"
+)
+
+
+def _run_demo(code: str, event: object, context: dict | None = None) -> object:
+    namespace: dict[str, object] = {}
+    exec(compile(code, "<demo>", "exec"), namespace)
+    handler = namespace["handler"]
+    return handler(event, context or {"request_id": "req_test"})
+
 
 async def test_demo_functions_create_three_public_versions(db, tmp_path):
     service = RimeService(db, build_settings(tmp_path))
     changed = await seed_demo_functions(service, "local")
-    assert changed == ["hello", "counter", "slow-job"]
+    assert changed == ["cron-next", "markdown", "short-links"]
     detail = {name: await service.get_function(name) for name in changed}
     for entry in detail.values():
         assert entry is not None
@@ -23,17 +44,17 @@ async def test_demo_functions_create_three_public_versions(db, tmp_path):
         assert entry["current_version"]["idle_ttl_seconds"] == 20
         assert entry["current_version"]["version"] == 1
         assert entry["description"]
-    counter = detail["counter"]["current_version"]
-    assert counter["stateful"] is True
-    assert counter["state_domain"] == "local"
-    assert counter["max_concurrency"] == 1
-    assert detail["slow-job"]["current_version"]["timeout_seconds"] == 30
-    assert detail["hello"]["current_version"]["timeout_seconds"] == 10
-    assert detail["hello"]["current_version"]["max_concurrency"] == 2
+    links = detail["short-links"]["current_version"]
+    assert links["stateful"] is True
+    assert links["state_domain"] == "local"
+    assert links["max_concurrency"] == 1
+    for name in ("cron-next", "markdown"):
+        assert detail[name]["current_version"]["timeout_seconds"] == 10
+        assert detail[name]["current_version"]["max_concurrency"] == 2
 
 
 async def test_demo_sources_are_valid_handlers():
-    for code in (DEMO_HELLO_CODE, DEMO_COUNTER_CODE, DEMO_SLOW_CODE):
+    for code in (DEMO_CRON_CODE, DEMO_MARKDOWN_CODE, DEMO_SHORT_LINKS_CODE):
         validate_python_source(code)
         assert "def handler(event, context)" in code
 
@@ -46,16 +67,45 @@ async def test_demo_seed_is_idempotent(db, tmp_path):
     assert await db.fetchone("SELECT COUNT(*) AS n FROM function_versions") == {"n": 3}
 
 
-async def test_demo_seed_updates_only_counter_when_state_domain_changes(db, tmp_path):
+async def test_demo_seed_updates_only_links_when_state_domain_changes(db, tmp_path):
     service = RimeService(db, build_settings(tmp_path))
     await seed_demo_functions(service, "local")
     changed = await seed_demo_functions(service, "vps")
-    assert changed == ["counter"]
-    counter = await service.get_function("counter")
-    assert counter["current_version"]["version"] == 2
-    assert counter["current_version"]["state_domain"] == "vps"
-    hello = await service.get_function("hello")
-    assert hello["current_version"]["version"] == 1
+    assert changed == ["short-links"]
+    links = await service.get_function("short-links")
+    assert links["current_version"]["version"] == 2
+    assert links["current_version"]["state_domain"] == "vps"
+    cron = await service.get_function("cron-next")
+    assert cron["current_version"]["version"] == 1
+
+
+async def test_seed_retires_only_unmodified_placeholder_demos(db, tmp_path):
+    service = RimeService(db, build_settings(tmp_path))
+    await service.publish_function(
+        "hello",
+        PublishFunctionRequest(runtime="python", code=LEGACY_DEMO_CODES["hello"]),
+    )
+    await service.publish_function(
+        "slow-job",
+        PublishFunctionRequest(runtime="python", code=LEGACY_DEMO_CODES["slow-job"]),
+    )
+    custom_code = "def handler(event, context):\n    return {'custom': True}\n"
+    await service.publish_function(
+        "counter", PublishFunctionRequest(runtime="python", code=custom_code)
+    )
+
+    assert await seed_demo_functions(service, "local") == [
+        "cron-next",
+        "markdown",
+        "short-links",
+    ]
+    assert await service.get_function("hello") is None
+    assert await service.get_function("slow-job") is None
+    custom = await service.get_function("counter")
+    assert custom is not None
+    assert custom["current_version"]["version"] == 1
+    names = {item["name"] for item in await service.list_functions()}
+    assert names == {"counter", "cron-next", "markdown", "short-links"}
 
 
 async def test_controller_lifespan_seeds_before_serving(tmp_path):
@@ -70,16 +120,16 @@ async def test_controller_lifespan_seeds_before_serving(tmp_path):
         response = await client.get("/v1/functions")
         assert response.status_code == 200
         names = [item["name"] for item in response.json()]
-        assert names == ["counter", "hello", "slow-job"]
-        counter = next(item for item in response.json() if item["name"] == "counter")
-        assert counter["current_version"]["stateful"] is True
-        assert counter["current_version"]["state_domain"] == "local"
+        assert names == ["cron-next", "markdown", "short-links"]
+        links = next(item for item in response.json() if item["name"] == "short-links")
+        assert links["current_version"]["stateful"] is True
+        assert links["current_version"]["state_domain"] == "local"
         assert (
             await client.put(
-                "/v1/functions/hello",
+                "/v1/functions/cron-next",
                 json={
                     "runtime": "python",
-                    "code": DEMO_HELLO_CODE,
+                    "code": DEMO_CRON_CODE,
                 },
             )
         ).status_code == 403
@@ -92,6 +142,134 @@ async def test_seeding_an_admin_enabled_app(tmp_path):
         RIME_DEMO_STATE_DOMAIN="vps",
     ) as (client, app):
         names = [item["name"] for item in (await app.state.service.list_functions())]
-        assert names == ["counter", "hello", "slow-job"]
-        counter = await app.state.service.get_function("counter")
-        assert counter["current_version"]["state_domain"] == "vps"
+        assert names == ["cron-next", "markdown", "short-links"]
+        links = await app.state.service.get_function("short-links")
+        assert links["current_version"]["state_domain"] == "vps"
+
+
+def test_cron_demo_parses_ranges_names_and_macros():
+    result = _run_demo(
+        DEMO_CRON_CODE,
+        {"expression": "0 9 * * MON-FRI", "count": 3, "from": "2026-01-01T00:00:00Z"},
+    )
+    assert result["normalized"] == "0 9 * * 1,2,3,4,5"
+    assert [run["utc"] for run in result["runs"]] == [
+        "2026-01-01T09:00:00Z",
+        "2026-01-02T09:00:00Z",
+        "2026-01-05T09:00:00Z",
+    ]
+    assert [run["weekday"] for run in result["runs"]] == ["Thu", "Fri", "Mon"]
+
+    macro = _run_demo(
+        DEMO_CRON_CODE,
+        {"expression": "@daily", "count": 2, "from": "2026-01-01T12:34:00Z"},
+    )
+    assert macro["normalized"] == "0 0 * * *"
+    assert [run["utc"] for run in macro["runs"]] == [
+        "2026-01-02T00:00:00Z",
+        "2026-01-03T00:00:00Z",
+    ]
+
+
+def test_cron_demo_uses_or_for_restricted_days_and_validates_inputs():
+    result = _run_demo(
+        DEMO_CRON_CODE,
+        {"expression": "0 0 13 * FRI", "count": 2, "from": "2026-01-01T00:00:00Z"},
+    )
+    assert [run["utc"] for run in result["runs"]] == [
+        "2026-01-02T00:00:00Z",
+        "2026-01-09T00:00:00Z",
+    ]
+
+    for event in (
+        {},
+        {"expression": "* * * *"},
+        {"expression": "61 * * * *"},
+        {"expression": "*/0 * * * *"},
+        {"expression": "0 0 * * *", "count": 0},
+        {"expression": "0 0 30 2 *"},
+    ):
+        with pytest.raises(ValueError):
+            _run_demo(DEMO_CRON_CODE, event)
+
+
+def test_markdown_demo_renders_blocks_inline_and_escapes_html():
+    result = _run_demo(DEMO_MARKDOWN_CODE, {"text": SAMPLE_MARKDOWN})
+    rendered = result["html"]
+    assert "<h1>Hello</h1>" in rendered
+    assert (
+        "<ul><li><strong>Bold</strong> and <code>code</code></li>"
+        '<li><a href="https://example.com" target="_blank" '
+        'rel="noopener noreferrer">Site</a></li></ul>'
+    ) in rendered
+    assert "<pre><code>&lt;script&gt;x&lt;/script&gt;</code></pre>" in rendered
+    assert "<blockquote><p>quoted</p></blockquote>" in rendered
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in rendered
+    assert "<script>" not in rendered
+    assert '<a href="javascript:' not in rendered
+    assert result["stats"]["characters"] == len(SAMPLE_MARKDOWN)
+    assert result["request_id"] == "req_test"
+
+    with pytest.raises(ValueError):
+        _run_demo(DEMO_MARKDOWN_CODE, {})
+    with pytest.raises(ValueError):
+        _run_demo(DEMO_MARKDOWN_CODE, {"text": "x" * 200001})
+
+
+def test_short_links_demo_persists_creates_resolves_and_lists(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIME_SHORT_LINKS_FILE", str(tmp_path / "links.json"))
+    created = _run_demo(
+        DEMO_SHORT_LINKS_CODE,
+        {"action": "create", "url": "https://example.com/docs", "alias": "docs"},
+    )
+    assert created == {
+        "action": "create",
+        "code": "docs",
+        "url": "https://example.com/docs",
+        "created": True,
+        "links": 1,
+        "request_id": "req_test",
+    }
+    again = _run_demo(
+        DEMO_SHORT_LINKS_CODE,
+        {"action": "create", "url": "https://example.com/docs", "alias": "docs"},
+    )
+    assert again["created"] is False
+    assert again["links"] == 1
+
+    generated = _run_demo(DEMO_SHORT_LINKS_CODE, {"url": "https://example.org/an-auto-code"})
+    assert generated["action"] == "create"
+    assert generated["created"] is True
+    assert generated["links"] == 2
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{2,23}", generated["code"])
+
+    resolved = _run_demo(DEMO_SHORT_LINKS_CODE, {"action": "resolve", "code": "docs"})
+    assert resolved["found"] is True
+    assert resolved["url"] == "https://example.com/docs"
+    missing = _run_demo(DEMO_SHORT_LINKS_CODE, {"action": "resolve", "code": "missing"})
+    assert missing == {
+        "action": "resolve",
+        "code": "missing",
+        "url": None,
+        "found": False,
+        "request_id": "req_test",
+    }
+
+    listed = _run_demo(DEMO_SHORT_LINKS_CODE, {"action": "list", "limit": 10})
+    assert listed["total"] == 2
+    assert {item["code"] for item in listed["links"]} == {"docs", generated["code"]}
+    assert (tmp_path / "links.json").is_file()
+
+    # A fresh handler execution still sees the durable file contents.
+    reopened = _run_demo(DEMO_SHORT_LINKS_CODE, {"action": "resolve", "code": "docs"})
+    assert reopened["url"] == "https://example.com/docs"
+
+    for event in (
+        {"action": "create", "url": "ftp://example.com"},
+        {"action": "create", "url": "not-a-url"},
+        {"action": "create", "url": "https://other.example", "alias": "docs"},
+        {"action": "resolve", "code": "x"},
+        {"action": "list", "limit": 0},
+    ):
+        with pytest.raises(ValueError):
+            _run_demo(DEMO_SHORT_LINKS_CODE, event)

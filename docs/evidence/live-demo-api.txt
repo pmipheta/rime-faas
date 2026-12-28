@@ -1,10 +1,38 @@
+LIVE PUBLIC DEMO CHECK
+2026-12-28T09:05:33Z
+
 GET /v1/system -> 200 {'name': 'Rime', 'version': '0.1.0', 'admin_enabled': False, 'public_read': True, 'public_invoke_per_minute': 12, 'sync_wait_seconds': 5.0, 'max_timeout_seconds': 86400.0, 'max_payload_bytes': 1000000}
-GET /v1/functions -> 200 ['counter', 'hello', 'slow-job']
-GET /v1/overview -> 200 functions 3 queued 0 running 0
-anonymous invalid PUT /v1/functions/{name} -> 403 admin_disabled
-anonymous malformed internal register -> 401 unauthorized
-anonymous lease request -> 401 unauthorized
+GET /v1/functions -> 200 ['cron-next', 'markdown', 'short-links']
+GET /v1/overview -> 200 functions=3 workers=1 queued=0 running=0
+
+PUBLIC cron-next INVOCATION
+  id: inv_567453c0ca15488bdc0621da
+  status: succeeded cold_start=True attempts=1 error=None
+  result: {"expression": "0 9 * * MON-FRI", "normalized": "0 9 * * 1,2,3,4,5", "timezone": "UTC", "from": "2026-01-01T00:01:00Z", "runs": [{"utc": "2026-01-01T09:00:00Z", "weekday": "Thu"}, {"utc": "2026-01-02T09:00:00Z", "weekday": "Fri"}, {"utc": "2026-01-05T09:00:00Z", "weekday": "Mon"}], "request_id": "inv_567453c0ca15488bdc0621da"}
+  logs: ["cron '0 9 * * MON-FRI' -> 0 9 * * 1,2,3,4,5", "next run (UTC): 2026-01-01T09:00:00Z", "next run (UTC): 2026-01-02T09:00:00Z", "next run (UTC): 2026-01-05T09:00:00Z"]
+
+PUBLIC markdown INVOCATION
+  id: inv_f1cfbd3043ac76c98ec0231b
+  status: succeeded cold_start=True attempts=1 error=None
+  result: {"html": "<h1>Final UX check</h1>\n<p><strong>Useful</strong> functions.</p>", "stats": {"characters": 39, "words": 5, "lines": 3}, "request_id": "inv_f1cfbd3043ac76c98ec0231b"}
+  logs: ["rendered 39 characters, 5 words"]
+
+PUBLIC short-links CREATE INVOCATION
+  id: inv_f2d1fbfe2fec217335634975
+  status: succeeded cold_start=True attempts=1 error=None
+  result: {"action": "create", "code": "live-check", "url": "https://example.com/rime-live-check", "created": true, "links": 1, "request_id": "inv_f2d1fbfe2fec217335634975"}
+  logs: ["created link live-check -> https://example.com/rime-live-check"]
+
+PUBLIC short-links RESOLVE INVOCATION (after idle scale-to-zero)
+  id: inv_e51522e200c7e08fb8f8b8ac
+  status: succeeded cold_start=True attempts=1 error=None
+  result: {"action": "resolve", "code": "live-check", "url": "https://example.com/rime-live-check", "found": true, "request_id": "inv_e51522e200c7e08fb8f8b8ac"}
+  logs: ["resolved live-check -> https://example.com/rime-live-check"]
+
+BOUNDARY CHECKS
+anonymous invalid PUT /v1/functions/demo -> 403 {'detail': 'Admin actions are disabled on this deployment', 'code': 'admin_disabled'}
+anonymous malformed internal register -> 401 {'detail': 'Worker authentication required', 'code': 'unauthorized'}
+anonymous lease request -> 401 {'detail': 'Worker authentication required', 'code': 'unauthorized'}
 GET /metrics -> 200 # HELP rime_info Build information for the Rime controller.
-public invoke hello -> 202 inv_d9faca915664ba66140f14e9
-hello terminal -> succeeded cold_start True attempts 1 result {'message': 'Hello, Final health check!', 'request_id': 'inv_d9faca915664ba66140f14e9', 'function': 'hello', 'version': 1} error None
-public logs -> 200 [('stdout', 'hello called for Final health check')]
+
+The placeholder functions hello, counter and slow-job are absent from the public catalog.

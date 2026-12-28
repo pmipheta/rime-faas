@@ -1,16 +1,36 @@
+LIVE PUBLIC DEMO UI CHECK
+https://rime.srv1971066.hstgr.cloud/ui/
+
 title: Rime — Serverless control room
+h1: Control room
 mode: READ-ONLY DEMO
-functions: 3
-auth_button_hidden: True
-public_invoke_buttons: 3
-composer_options: 3
-access_strip: Read-only demoAdmin writes are disabled. Run the public demo functions and watch containers appear, then disappear at zero.
-drawer_title: hello v1
-drawer_status: Succeeded
-drawer_log_lines: 1
-drawer_log_text: hello called for recruiter
-ledger_rows: 5
-success_badge: Success 100% · 5 finished
-top_screenshot_mode: READ-ONLY DEMO
-mobile: {'inner': 390, 'doc': 390, 'body': 390}
-errors: []
+functions: cron-next, markdown, short-links
+page header: True  top bar elements: 0  old hero elements: 0
+status cluster in page header: True  title accent: True
+theme: colorScheme=light  background=rgb(246, 250, 249)
+console errors: none
+horizontal overflow: 0 px
+
+LIVE INVOCATION
+function: markdown  invocation: inv_f1cfbd3043ac76c98ec0231b  status: Succeeded
+drawer logs: rendered 39 characters, 5 words
+
+VIEWPORT AUDIT (live deployment)
+width  overflow  axes  console_errors  touch_targets_below_44
+1440  0  0  0  23
+1180  0  0  0  23
+768  0  0  0  0
+390  0  0  0  0
+320  0  0  0  0
+375  0  0  0  0
+844  0  0  0  0
+
+INTERACTION FLOW CHECKS
+live function filter, markdown invocation, ledger search/filter: passed (invocation inv_c865167fdf7dd54ffbad4381; log observed: True)
+skip link is first Tab target: True
+local public to admin and back: PUBLIC READ-ONLY -> ADMIN MODE -> PUBLIC READ-ONLY; wrong token message shown; modal axe violations: 0
+locked gate: This control room is private.; sign-in -> admin -> sign-out; gate axe violations: 0
+mobile run-console jump: visible after function choice = True; no overflow = 0 px
+reduced motion animation durations: 1e-06s
+
+Screenshots refreshed from this deployment: docs/images/control-room.png, live-logs.png, invocation-ledger.png, control-room-mobile.png

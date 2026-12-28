@@ -747,8 +747,12 @@ def _build_runtime(source: Mapping[str, str]) -> RuntimeBackend:
             startup_timeout=_env_float(source, "RIME_STARTUP_TIMEOUT_SECONDS", 30.0),
         )
     if runtime_name == "kubernetes":
-        from rime_faas.runtime.kubernetes_runtime import build_runtime_from_env
-
+        try:
+            from rime_faas.runtime.kubernetes_runtime import build_runtime_from_env
+        except ImportError as exc:
+            raise ConfigurationError(
+                "RIME_RUNTIME=kubernetes requires the k8s extra: pip install 'rime-faas[k8s]'"
+            ) from exc
         return build_runtime_from_env(source)
     raise ConfigurationError("RIME_RUNTIME must be 'docker' or 'kubernetes'")
 

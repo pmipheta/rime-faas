@@ -29,6 +29,7 @@ dev = [
   "pytest-cov>=5.0",
   "asgi-lifespan>=2.1",
   "ruff>=0.6",
+  "kubernetes>=31,<40",
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -913,9 +913,8 @@
       ]));
       return;
     }
-    workers.forEach(function (worker, index) {
+    workers.forEach(function (worker) {
       var card = buildWorkerCard(worker);
-      card.style.animationDelay = Math.min(index * 45, 270) + "ms";
       grid.appendChild(card);
     });
   }

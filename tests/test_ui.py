@@ -56,10 +56,15 @@ async def test_control_room_uses_dense_operations_overview(tmp_path):
         html = (await client.get("/ui/")).text
         assert 'class="page-head"' in html
         assert 'class="hero"' not in html
+        assert 'class="topbar"' not in html
         assert "Operations / overview" in html
+        assert 'class="title-accent"' in html
+        assert 'id="mode-chip"' in html
+        assert 'id="auth-button"' in html
         assert "Live · 2s" in html
         assert 'aria-label="Invocation ledger, scroll horizontally to see every column"' in html
 
         css = (await client.get("/ui/styles.css")).text
+        assert "color-scheme: light" in css
         assert "--signal:" in css
         assert "prefers-reduced-motion" in css

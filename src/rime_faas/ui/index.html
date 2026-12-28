@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Rime — a distributed, scale-to-zero FaaS engine for Python functions and containers.">
-  <meta name="theme-color" content="#06090e">
+  <meta name="theme-color" content="#f6faf9">
   <title>Rime — Serverless control room</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="preload" href="fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -100,21 +100,6 @@
     </aside>
 
     <div class="workspace">
-      <header class="topbar">
-        <div class="topbar-left">
-          <span class="topbar-kicker">Rime / console</span>
-          <span class="connection" id="connection-state">
-            <span class="pulse-dot" aria-hidden="true"></span><span id="connection-label">Connecting</span>
-          </span>
-        </div>
-        <div class="topbar-right">
-          <span class="mode-chip" id="mode-chip" data-mode="loading">Connecting</span>
-          <button class="btn btn-ghost btn-auth" id="auth-button" type="button" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#i-login"></use></svg><span id="auth-button-label">Admin sign in</span>
-          </button>
-        </div>
-      </header>
-
       <main class="main-content" id="main">
         <div class="auth-gate" id="auth-gate" hidden>
           <div class="gate-card">
@@ -131,21 +116,34 @@
 
         <div id="app-content" hidden>
           <section class="page-head" id="overview" aria-labelledby="page-title">
-            <div class="page-head-copy">
+            <div class="page-head-topline">
               <p class="kicker">Operations / overview</p>
-              <h1 id="page-title">Control room</h1>
-              <p class="page-head-lead">Functions, leases and workers at a glance. Everything here is live.</p>
-            </div>
-            <div class="page-head-side">
-              <div class="platform-facts" aria-label="Platform capabilities">
-                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-cube"></use></svg>Docker + Kubernetes</span>
-                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-function"></use></svg>Python + OCI</span>
-                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg>Scale-to-zero</span>
-                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>Jobs up to 24h</span>
+              <div class="page-status">
+                <span class="connection" id="connection-state">
+                  <span class="pulse-dot" aria-hidden="true"></span><span id="connection-label">Connecting</span>
+                </span>
+                <span class="mode-chip" id="mode-chip" data-mode="loading">Connecting</span>
+                <button class="btn btn-ghost btn-auth" id="auth-button" type="button" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-login"></use></svg><span id="auth-button-label">Admin sign in</span>
+                </button>
               </div>
-              <a class="btn btn-primary btn-jump" href="#invoke-card">
-                <svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>Invoke a function</span>
-              </a>
+            </div>
+            <div class="page-head-main">
+              <div class="page-head-copy">
+                <h1 id="page-title">Control <span class="title-accent">room</span></h1>
+                <p class="page-head-lead">Functions, leases and workers at a glance. Everything here is live.</p>
+              </div>
+              <div class="page-head-side">
+                <div class="platform-facts" aria-label="Platform capabilities">
+                  <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-cube"></use></svg>Docker + Kubernetes</span>
+                  <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-function"></use></svg>Python + OCI</span>
+                  <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg>Scale-to-zero</span>
+                  <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>Jobs up to 24h</span>
+                </div>
+                <a class="btn btn-primary btn-jump" href="#invoke-card">
+                  <svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>Invoke a function</span>
+                </a>
+              </div>
             </div>
           </section>
 

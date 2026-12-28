@@ -94,7 +94,7 @@ The controller is the only writer to the ledger. Workers have no shared memory o
 
 ### Function and version model
 
-A function has a unique slug name (`^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])?$`), description, timestamps, and versions. Publishing always creates a new immutable version; the current version pointer moves. Deploying does not mutate old versions. Invocations retain the version they were created against.
+A function has a unique slug name (`^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$`), description, timestamps, and versions. Publishing always creates a new immutable version; the current version pointer moves. Deploying does not mutate old versions. Invocations retain the version they were created against.
 
 Version fields:
 

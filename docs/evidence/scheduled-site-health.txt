@@ -1,0 +1,68 @@
+LIVE SCHEDULED FUNCTION CHECK
+https://rime.srv1971066.hstgr.cloud
+captured_at_utc: 2026-12-28T09:40:23Z
+
+No manual site-health invocation was made at or before the baseline below.
+The invocation shown here appeared on its own from the seeded schedule.
+
+=== BASELINE (taken before the schedule fired) ===
+LIVE SCHEDULER PROOF — BASELINE
+recorded_at_utc: 2026-12-28T09:38:19Z
+catalog: cron-next, markdown, short-links, site-health
+site-health_description: Runs every five minutes. Check uptime, response time and TLS certificate days left for my public project sites.
+GET /v1/invocations?function=site-health -> 0 invocation(s)
+manual site-health invocations made before this baseline: 0
+
+=== FIRST AUTOMATIC site-health INVOCATION ===
+id: inv_49b0cfcbbe201ded108d4309
+status: succeeded
+queued_at: 2026-12-28T09:40:02.772Z
+started_at: 2026-12-28T09:40:02.830Z
+finished_at: 2026-12-28T09:40:09.717Z
+cold_start: True
+attempts: 1
+queue_time: 2026-12-28T09:40:02Z (UTC minute boundary shared by the seeded */5 schedule)
+
+logs:
+  site-health: 3/3 targets healthy at 2026-12-28T09:40:09Z
+  https://rime.srv1971066.hstgr.cloud/ status=307 latency_ms=529.2 tls_days_left=89.6 error=None
+  https://infra.srv1971066.hstgr.cloud/ status=200 latency_ms=57.2 tls_days_left=74.3 error=None
+  https://shorten.srv1971066.hstgr.cloud/ status=200 latency_ms=60.2 tls_days_left=73.4 error=None
+
+result:
+{
+  "checked_at": "2026-12-28T09:40:09Z",
+  "all_ok": true,
+  "healthy": 3,
+  "total": 3,
+  "targets": [
+    {
+      "url": "https://rime.srv1971066.hstgr.cloud/",
+      "ok": true,
+      "status": 307,
+      "latency_ms": 529.2,
+      "tls_days_left": 89.6,
+      "error": null
+    },
+    {
+      "url": "https://infra.srv1971066.hstgr.cloud/",
+      "ok": true,
+      "status": 200,
+      "latency_ms": 57.2,
+      "tls_days_left": 74.3,
+      "error": null
+    },
+    {
+      "url": "https://shorten.srv1971066.hstgr.cloud/",
+      "ok": true,
+      "status": 200,
+      "latency_ms": 60.2,
+      "tls_days_left": 73.4,
+      "error": null
+    }
+  ],
+  "request_id": "inv_49b0cfcbbe201ded108d4309"
+}
+
+site-health invocations currently visible: 1
+The public catalog is read-only; the public deployment has admin disabled.

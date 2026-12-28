@@ -79,6 +79,10 @@ The seeded functions are useful utilities, not hello-world placeholders:
 
 If the previous placeholder demo functions still exist with their original seed source (`hello`, `counter`, `slow-job`), the seeder retires them on startup. Custom functions with those names are left alone.
 
+The seeded schedule also runs on the live deployment. Its first automatic run after deployment was queued at 09:40:02 UTC on 2026-12-28 and finished with all three targets healthy; the pre-fire baseline recorded zero `site-health` invocations and no manual `site-health` call was made. [Live scheduler proof](docs/evidence/scheduled-site-health.txt).
+
+![Automatic site-health run in the invocation ledger](docs/images/site-health-run.png)
+
 ### Use the CLI
 
 ```bash

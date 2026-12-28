@@ -76,7 +76,7 @@ The app lifespan starts a scheduler loop (default every 5 seconds; `RIME_SCHEDUL
 
 Scheduler-created work bypasses the public rate limiter, then follows the normal lease, retry, timeout and logging path. Deleting a function cascades its schedules. Replacing a schedule keeps a pending `next_run_at` when the cron expression is unchanged and the schedule stays enabled; disabling clears `next_run_at`. Cron is always UTC; there is no catch-up, backfill, jitter or alert delivery.
 
-The demo seeder adds `site-health` and a `*/5 * * * *` schedule for it. It checks three fixed HTTPS hosts for status, latency and TLS certificate days remaining, isolating failures per host.
+The demo seeder adds `site-health` and a `*/5 * * * *` schedule for it. It checks three fixed HTTPS hosts for status, latency and TLS certificate days remaining, isolating failures per host. Live proof from the public deployment, including a zero-invocation baseline, is in [scheduled-site-health.txt](evidence/scheduled-site-health.txt).
 
 ## Warm pools, scale-to-zero and logs
 

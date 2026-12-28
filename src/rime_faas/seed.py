@@ -571,6 +571,93 @@ def handler(event, context):
     }
 """
 
+DEMO_SITE_HEALTH_CRON = "*/5 * * * *"
+DEMO_SITE_HEALTH_CODE = r"""import ssl
+import time
+from datetime import datetime, timezone
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit
+
+TARGETS = (
+    "https://rime.srv1971066.hstgr.cloud/",
+    "https://infra.srv1971066.hstgr.cloud/",
+    "https://shorten.srv1971066.hstgr.cloud/",
+)
+TIMEOUT_SECONDS = 5.0
+MAX_BODY_BYTES = 2048
+
+
+def _check(target):
+    parsed = urlsplit(target)
+    host = parsed.hostname or ""
+    port = parsed.port or 443
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    started = time.monotonic()
+    connection = HTTPSConnection(
+        host,
+        port,
+        timeout=TIMEOUT_SECONDS,
+        context=ssl.create_default_context(),
+    )
+    try:
+        connection.connect()
+        cert = connection.sock.getpeercert() if connection.sock is not None else None
+        expires_at = ssl.cert_time_to_seconds(cert["notAfter"]) if cert else None
+        connection.request(
+            "GET",
+            path,
+            headers={"User-Agent": "Rime-site-health/1.0", "Cache-Control": "no-store"},
+        )
+        response = connection.getresponse()
+        response.read(MAX_BODY_BYTES)
+        latency_ms = round((time.monotonic() - started) * 1000.0, 1)
+        days_left = (
+            round((expires_at - time.time()) / 86400.0, 1) if expires_at is not None else None
+        )
+        return {
+            "url": target,
+            "ok": 200 <= response.status < 400,
+            "status": response.status,
+            "latency_ms": latency_ms,
+            "tls_days_left": days_left,
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "url": target,
+            "ok": False,
+            "status": None,
+            "latency_ms": round((time.monotonic() - started) * 1000.0, 1),
+            "tls_days_left": None,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    finally:
+        connection.close()
+
+
+def handler(event, context):
+    results = [_check(target) for target in TARGETS]
+    healthy = sum(1 for item in results if item["ok"])
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print(f"site-health: {healthy}/{len(results)} targets healthy at {checked_at}")
+    for item in results:
+        print(
+            f"{item['url']} status={item['status']} "
+            f"latency_ms={item['latency_ms']} tls_days_left={item['tls_days_left']} "
+            f"error={item['error']}"
+        )
+    return {
+        "checked_at": checked_at,
+        "all_ok": healthy == len(results),
+        "healthy": healthy,
+        "total": len(results),
+        "targets": results,
+        "request_id": context.get("request_id"),
+    }
+"""
+
 DEMO_DESCRIPTIONS = {
     "cron-next": "Explain a five-field cron expression and list its next runs in UTC.",
     "markdown": (
@@ -578,6 +665,10 @@ DEMO_DESCRIPTIONS = {
     ),
     "short-links": (
         "Create, resolve and list short codes backed by a durable /state link registry."
+    ),
+    "site-health": (
+        "Runs every five minutes. Check uptime, response time and TLS certificate days left "
+        "for my public project sites."
     ),
 }
 
@@ -616,6 +707,17 @@ def demo_functions(state_domain: str) -> list[tuple[str, PublishFunctionRequest]
                 timeout_seconds=10.0,
                 stateful=True,
                 state_domain=state_domain,
+                **common,
+            ),
+        ),
+        (
+            "site-health",
+            PublishFunctionRequest(
+                runtime="python",
+                code=DEMO_SITE_HEALTH_CODE,
+                description=DEMO_DESCRIPTIONS["site-health"],
+                timeout_seconds=30.0,
+                max_concurrency=2,
                 **common,
             ),
         ),
@@ -669,7 +771,7 @@ async def retire_legacy_demo_functions(service: Any) -> list[str]:
 
 
 async def seed_demo_functions(service: Any, state_domain: str = "local") -> list[str]:
-    """Create or update the three public demo functions.
+    """Create or update the four public demo functions.
 
     Runs in the controller process before the API starts serving, so the
     controller remains the single writer to the ledger. Existing identical
@@ -686,3 +788,11 @@ async def seed_demo_functions(service: Any, state_domain: str = "local") -> list
         await service.publish_function(name, request)
         changed.append(name)
     return changed
+
+
+async def seed_demo_schedules(service: Any) -> list[str]:
+    """Ensure the demo site-health function has its recurring schedule."""
+    if any(schedule["function"] == "site-health" for schedule in await service.list_schedules()):
+        return []
+    await service.create_schedule("site-health", DEMO_SITE_HEALTH_CRON, {})
+    return ["site-health"]

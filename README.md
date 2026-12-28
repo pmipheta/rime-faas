@@ -3,11 +3,11 @@
 [![CI/CD](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml)
 &nbsp;·&nbsp; **Python 3.12** &nbsp;·&nbsp; **FastAPI** &nbsp;·&nbsp; **Docker + Kubernetes** &nbsp;·&nbsp; **MIT**
 
-**Serverless, without the 15-minute leash.** Rime is a distributed, self-hosted FaaS engine for Python handlers and OCI images. It scales containers to zero when idle, keeps durable invocation state through worker deaths, mounts persistent state volumes, and schedules GPU work only onto GPU-capable workers.
+**Serverless, without the 15-minute leash.** Rime is a distributed, self-hosted FaaS engine for Python handlers and OCI images. It runs functions on demand or on cron schedules, scales containers to zero when idle, keeps durable invocation state through worker deaths, mounts persistent state volumes, and schedules GPU work only onto GPU-capable workers.
 
 ### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
 
-The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the three seeded public functions (`cron-next`, `markdown`, `short-links`) and watch live logs. No credentials are required and none are published in this repository.
+The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the four seeded public functions (`cron-next`, `markdown`, `short-links`, `site-health`) and watch live logs. `site-health` also runs automatically every five minutes from a durable schedule. No credentials are required and none are published in this repository.
 
 ![Rime control room](docs/images/control-room.png)
 
@@ -22,6 +22,7 @@ The public demo is **read-only with the admin API disabled**. Anyone can browse 
 - **Python handlers or OCI images.** Submit a single `handler.py` or reference an image that implements a tiny HTTP contract.
 - **Immutable function versions.** Every deploy creates a new version; invocations keep the version that ran them.
 - **Durable long-running jobs.** Asynchronous invocations survive a client disconnect and can run far beyond a 15-minute limit; timeouts are configurable up to 24 hours and are one total budget across retries.
+- **Scheduled functions.** Durable cron schedules fire functions without an HTTP caller. Schedules are admin-managed, validated before saving, advanced atomically with the invocation they create, and persist across restarts.
 - **Scale-to-zero warm pools.** Workers reuse containers for sequential CPU work and reap them after `idle_ttl_seconds`; zero replicas is the normal idle state.
 - **Lease-fenced distributed workers.** Pull-model workers claim jobs with tokens, heartbeat independently, and cannot overwrite a result after losing a lease. Deadlines are enforced across retries, heartbeats and late log/completion calls, so expired work cannot be extended back to life. Lost work is retried while budget remains.
 - **Persistent state.** Optional `/state` volumes hold data across container removal; functions declare a storage domain so work only goes to workers with the matching volume.
@@ -67,13 +68,14 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `cron-next`, `markdown`, and `short-links` on startup. The dashboard fills in a matching example payload when you select a function. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
+Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `cron-next`, `markdown`, `short-links`, and `site-health` on startup. The dashboard fills in a matching example payload when you select a function. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
 
 The seeded functions are useful utilities, not hello-world placeholders:
 
 - `cron-next` — pass `{"expression":"0 9 * * MON-FRI","count":3}` to get the next runs in UTC. It supports lists, ranges, steps, month/weekday names and `@daily`/`@hourly` macros.
 - `markdown` — pass `{"text":"# Hello\n\n**Rime** works."}` to get safe rendered HTML plus character and word counts.
 - `short-links` — pass `{"action":"create","url":"https://example.com","alias":"docs"}`, `{"action":"resolve","code":"docs"}` or `{"action":"list"}`. Mappings persist in a real `/state` volume, so wait for `idle_ttl_seconds` (20 s on the demo functions), let the container vanish, and resolve the same code again.
+- `site-health` — checks uptime, latency, and TLS certificate days remaining for my public project sites (`rime`, `infra`, `shorten`). The demo seeder also creates a `*/5 * * * *` schedule for it, so it runs without a caller.
 
 If the previous placeholder demo functions still exist with their original seed source (`hello`, `counter`, `slow-job`), the seeder retires them on startup. Custom functions with those names are left alone.
 
@@ -112,6 +114,29 @@ curl -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
 curl -N -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
   http://127.0.0.1:16000/v1/invocations/<invocation-id>/stream
 ```
+
+### Schedule a function
+
+Schedules use standard five-field cron expressions in UTC. The admin API validates the expression and payload before saving, and computes the next run. A due schedule creates a normal queued invocation in the same ledger, so it is lease-fenced, retried and logged like any other job. Missed intervals are skipped rather than replayed in a burst.
+
+```bash
+# Run site-health every five minutes
+curl -X POST http://127.0.0.1:16000/v1/schedules \
+  -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"function":"site-health","cron":"*/5 * * * *","payload":{}}'
+
+# List, replace or remove schedules
+curl -H "Authorization: Bearer $RIME_ADMIN_TOKEN" http://127.0.0.1:16000/v1/schedules
+curl -X PUT http://127.0.0.1:16000/v1/schedules/<schedule-id> \
+  -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"cron":"0 9 * * MON-FRI","payload":{},"enabled":true}'
+curl -X DELETE -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  http://127.0.0.1:16000/v1/schedules/<schedule-id>
+```
+
+Schedules are admin-only; the public demo has admin disabled, so it exposes only the seeded schedule through the invocations it creates. Set `RIME_SCHEDULER_INTERVAL_SECONDS=0` to disable the scheduler loop (default 5 seconds).
 
 Sync invokes wait up to `RIME_SYNC_WAIT_SECONDS` and then return HTTP 202 with the invocation id; async invokes return 202 immediately. Both are durable. OpenAPI docs are at `/docs` on the controller. Full API details and auth modes: [docs/architecture.md](docs/architecture.md#data-visibility-and-auth).
 
@@ -190,7 +215,7 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **278 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, useful demo handlers (cron, Markdown, link registry), legacy demo retirement and the operations-overview UI structure.
+- **302 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed stateful persistence (count 1 → 2 with the then-seeded placeholder), logs and idle scale-to-zero.
@@ -206,11 +231,12 @@ src/rime_faas/
   api.py            FastAPI controller, auth, SSE, static dashboard mount
   service.py        all ledger/business rules: versions, invocations, leases, logs, metrics
   db.py             serialized SQLite WAL ledger + schema
+  cron.py           five-field cron parser and next-run calculation for schedules
   worker.py         lease loop, warm pools, execution, log upload, shutdown
   runtime/          function spec/log types, Docker and Kubernetes backends
   function_server.py  tiny HTTP wrapper used by the Python runtime image
   cli.py            Typer CLI: deploy, invoke, logs, workers
-  seed.py           controller-owned demo function seeding
+  seed.py           controller-owned demo functions and schedule seeding
   ui/               static dashboard + self-hosted fonts
 runtime/ .. docker/ .. deploy/k8s/{base,local} .. docker-compose*.yml
 examples/ .. scripts/{benchmark,chaos_worker_loss}.py .. tests/{unit,integration}

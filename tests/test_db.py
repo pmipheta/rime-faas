@@ -5,9 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from rime_faas.db import Database, MigrationError
+from rime_faas.db import SCHEMA_V1, Database, MigrationError
 
-TABLES = {"functions", "function_versions", "invocations", "invocation_logs", "workers"}
+TABLES = {
+    "functions",
+    "function_versions",
+    "invocations",
+    "invocation_logs",
+    "workers",
+    "schedules",
+}
 
 
 async def open_db(tmp_path: Path) -> Database:
@@ -23,7 +30,7 @@ async def test_schema_creates_tables_and_version(tmp_path: Path) -> None:
         rows = await db.fetchall("SELECT name FROM sqlite_master WHERE type = 'table'")
         names = {row["name"] for row in rows}
         assert TABLES <= names
-        assert await db.fetchone("PRAGMA user_version") == {"user_version": 1}
+        assert await db.fetchone("PRAGMA user_version") == {"user_version": 2}
         assert await db.fetchone("PRAGMA foreign_keys") == {"foreign_keys": 1}
         journal = await db.fetchone("PRAGMA journal_mode")
         assert journal is not None and journal["journal_mode"].lower() == "wal"
@@ -43,6 +50,31 @@ async def test_init_schema_is_idempotent(tmp_path: Path) -> None:
         assert row_id == 1
         await db.init_schema()
         assert await db.fetchone("SELECT COUNT(*) AS n FROM functions") == {"n": 1}
+    finally:
+        await db.close()
+
+
+async def test_v1_database_migrates_to_schedule_schema(tmp_path: Path) -> None:
+    path = tmp_path / "v1.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(SCHEMA_V1)
+        connection.execute("PRAGMA user_version = 1")
+        connection.execute(
+            "INSERT INTO functions(name, description, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("existing", "kept", 1.0, 1.0),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    db = Database(path)
+    await db.connect()
+    try:
+        await db.init_schema()
+        assert await db.fetchone("PRAGMA user_version") == {"user_version": 2}
+        rows = await db.fetchall("SELECT name FROM sqlite_master WHERE type = 'table'")
+        assert "schedules" in {row["name"] for row in rows}
+        assert await db.fetchone("SELECT name FROM functions") == {"name": "existing"}
     finally:
         await db.close()
 

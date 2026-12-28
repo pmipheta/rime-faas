@@ -12,6 +12,7 @@ from typing import Any
 
 from rime_faas import __version__
 from rime_faas.auth import tokens_match
+from rime_faas.cron import next_run, parse_cron
 from rime_faas.db import Database
 from rime_faas.errors import (
     ConflictError,
@@ -40,6 +41,10 @@ _INVOCATION_SELECT = (
     "FROM invocations i "
     "JOIN functions f ON f.id = i.function_id "
     "JOIN function_versions v ON v.id = i.version_id"
+)
+
+_SCHEDULE_SELECT = (
+    "SELECT s.*, f.name AS function_name FROM schedules s JOIN functions f ON f.id = s.function_id"
 )
 
 
@@ -95,6 +100,21 @@ def function_public(func: dict[str, Any], version: dict[str, Any]) -> dict[str, 
         "created_at": iso_utc(func["created_at"]),
         "updated_at": iso_utc(func["updated_at"]),
         "current_version": version_public(version),
+    }
+
+
+def schedule_public(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "function": row["function_name"],
+        "cron": row["cron"],
+        "payload": json.loads(row["payload_json"]),
+        "enabled": bool(row["enabled"]),
+        "next_run_at": iso_utc(row["next_run_at"]),
+        "last_run_at": iso_utc(row["last_run_at"]),
+        "last_invocation_id": row["last_invocation_id"],
+        "created_at": iso_utc(row["created_at"]),
+        "updated_at": iso_utc(row["updated_at"]),
     }
 
 
@@ -733,6 +753,169 @@ class RimeService:
             if active is not None and active["n"] > 0:
                 raise ConflictError("function has queued or running invocations")
             await tx.execute("DELETE FROM functions WHERE id = ?", (function_row["id"],))
+
+    async def create_schedule(
+        self,
+        function_name: str,
+        cron: str,
+        payload: Any = None,
+        *,
+        enabled: bool = True,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        function_name = self._validate_name(function_name)
+        if not isinstance(enabled, bool):
+            raise InvalidError("enabled must be a boolean")
+        payload_json = self._encode_payload(payload)
+        timestamp = self._now() if now is None else now
+        try:
+            parsed = parse_cron(cron)
+            next_run_at = parsed.next_runs(timestamp, 1)[0] if enabled else None
+        except ValueError as exc:
+            raise InvalidError(str(exc)) from exc
+        schedule_id = "sch_" + secrets.token_hex(8)
+        async with self.db.transaction() as tx:
+            function_row = await tx.fetchone(
+                "SELECT id FROM functions WHERE name = ?", (function_name,)
+            )
+            if function_row is None:
+                raise NotFoundError(f"function {function_name!r} not found")
+            await tx.execute(
+                "INSERT INTO schedules(id, function_id, cron, payload_json, enabled, "
+                "next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    schedule_id,
+                    function_row["id"],
+                    parsed.expression,
+                    payload_json,
+                    int(enabled),
+                    next_run_at,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            row = await tx.fetchone(_SCHEDULE_SELECT + " WHERE s.id = ?", (schedule_id,))
+            assert row is not None
+            return schedule_public(row)
+
+    async def list_schedules(self) -> list[dict[str, Any]]:
+        rows = await self.db.fetchall(_SCHEDULE_SELECT + " ORDER BY s.created_at ASC, s.id ASC")
+        return [schedule_public(row) for row in rows]
+
+    async def get_schedule(self, schedule_id: str) -> dict[str, Any] | None:
+        row = await self.db.fetchone(_SCHEDULE_SELECT + " WHERE s.id = ?", (schedule_id,))
+        return None if row is None else schedule_public(row)
+
+    async def replace_schedule(
+        self,
+        schedule_id: str,
+        cron: str,
+        payload: Any = None,
+        *,
+        enabled: bool = True,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(enabled, bool):
+            raise InvalidError("enabled must be a boolean")
+        payload_json = self._encode_payload(payload)
+        timestamp = self._now() if now is None else now
+        try:
+            parsed = parse_cron(cron)
+        except ValueError as exc:
+            raise InvalidError(str(exc)) from exc
+        async with self.db.transaction() as tx:
+            existing = await tx.fetchone("SELECT * FROM schedules WHERE id = ?", (schedule_id,))
+            if existing is None:
+                raise NotFoundError(f"schedule {schedule_id!r} not found")
+            next_run_at: float | None = None
+            if enabled:
+                reuse = (
+                    bool(existing["enabled"])
+                    and existing["next_run_at"] is not None
+                    and existing["next_run_at"] > timestamp
+                    and existing["cron"] == parsed.expression
+                )
+                if reuse:
+                    next_run_at = float(existing["next_run_at"])
+                else:
+                    try:
+                        next_run_at = parsed.next_runs(timestamp, 1)[0]
+                    except ValueError as exc:
+                        raise InvalidError(str(exc)) from exc
+            await tx.execute(
+                "UPDATE schedules SET cron = ?, payload_json = ?, enabled = ?, "
+                "next_run_at = ?, updated_at = ? WHERE id = ?",
+                (
+                    parsed.expression,
+                    payload_json,
+                    int(enabled),
+                    next_run_at,
+                    timestamp,
+                    schedule_id,
+                ),
+            )
+            row = await tx.fetchone(_SCHEDULE_SELECT + " WHERE s.id = ?", (schedule_id,))
+            assert row is not None
+            return schedule_public(row)
+
+    async def delete_schedule(self, schedule_id: str) -> None:
+        async with self.db.transaction() as tx:
+            existing = await tx.fetchone("SELECT id FROM schedules WHERE id = ?", (schedule_id,))
+            if existing is None:
+                raise NotFoundError(f"schedule {schedule_id!r} not found")
+            await tx.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,))
+
+    async def run_due_schedules(self, *, now: float | None = None) -> list[str]:
+        timestamp = self._now() if now is None else now
+        created: list[str] = []
+        async with self.db.transaction() as tx:
+            due = await tx.fetchall(
+                "SELECT s.* FROM schedules s JOIN functions f ON f.id = s.function_id "
+                "WHERE s.enabled = 1 AND s.next_run_at IS NOT NULL AND s.next_run_at <= ? "
+                "ORDER BY s.next_run_at ASC, s.id ASC LIMIT 100",
+                (timestamp,),
+            )
+            for schedule in due:
+                version = await tx.fetchone(_LATEST_VERSION_SQL, (schedule["function_id"],))
+                if version is None:
+                    await tx.execute(
+                        "UPDATE schedules SET enabled = 0, next_run_at = NULL, updated_at = ? "
+                        "WHERE id = ?",
+                        (timestamp, schedule["id"]),
+                    )
+                    continue
+                invocation_id = "inv_" + secrets.token_hex(12)
+                await tx.execute(
+                    "INSERT INTO invocations(id, function_id, version_id, status, payload_json, "
+                    "attempts, max_attempts, queued_at, idempotency_key, created_at, updated_at) "
+                    "VALUES (?, ?, ?, 'queued', ?, 0, ?, ?, NULL, ?, ?)",
+                    (
+                        invocation_id,
+                        schedule["function_id"],
+                        version["id"],
+                        schedule["payload_json"],
+                        self.settings.max_attempts,
+                        timestamp,
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+                try:
+                    next_run_at: float | None = next_run(schedule["cron"], timestamp)
+                except ValueError:
+                    await tx.execute(
+                        "UPDATE schedules SET enabled = 0, next_run_at = NULL, last_run_at = ?, "
+                        "last_invocation_id = ?, updated_at = ? WHERE id = ?",
+                        (timestamp, invocation_id, timestamp, schedule["id"]),
+                    )
+                else:
+                    await tx.execute(
+                        "UPDATE schedules SET next_run_at = ?, last_run_at = ?, "
+                        "last_invocation_id = ?, updated_at = ? WHERE id = ?",
+                        (next_run_at, timestamp, invocation_id, timestamp, schedule["id"]),
+                    )
+                created.append(invocation_id)
+        return created
 
     async def append_logs(
         self,

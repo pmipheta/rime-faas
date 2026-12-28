@@ -1,4 +1,5 @@
 import re
+from unittest.mock import patch
 
 import pytest
 
@@ -7,8 +8,11 @@ from rime_faas.seed import (
     DEMO_CRON_CODE,
     DEMO_MARKDOWN_CODE,
     DEMO_SHORT_LINKS_CODE,
+    DEMO_SITE_HEALTH_CODE,
+    DEMO_SITE_HEALTH_CRON,
     LEGACY_DEMO_CODES,
     seed_demo_functions,
+    seed_demo_schedules,
 )
 from rime_faas.service import RimeService
 from tests.api_helpers import running_app
@@ -31,10 +35,10 @@ def _run_demo(code: str, event: object, context: dict | None = None) -> object:
     return handler(event, context or {"request_id": "req_test"})
 
 
-async def test_demo_functions_create_three_public_versions(db, tmp_path):
+async def test_demo_functions_create_four_public_versions(db, tmp_path):
     service = RimeService(db, build_settings(tmp_path))
     changed = await seed_demo_functions(service, "local")
-    assert changed == ["cron-next", "markdown", "short-links"]
+    assert changed == ["cron-next", "markdown", "short-links", "site-health"]
     detail = {name: await service.get_function(name) for name in changed}
     for entry in detail.values():
         assert entry is not None
@@ -51,10 +55,18 @@ async def test_demo_functions_create_three_public_versions(db, tmp_path):
     for name in ("cron-next", "markdown"):
         assert detail[name]["current_version"]["timeout_seconds"] == 10
         assert detail[name]["current_version"]["max_concurrency"] == 2
+    health = detail["site-health"]["current_version"]
+    assert health["timeout_seconds"] == 30
+    assert health["max_concurrency"] == 2
 
 
 async def test_demo_sources_are_valid_handlers():
-    for code in (DEMO_CRON_CODE, DEMO_MARKDOWN_CODE, DEMO_SHORT_LINKS_CODE):
+    for code in (
+        DEMO_CRON_CODE,
+        DEMO_MARKDOWN_CODE,
+        DEMO_SHORT_LINKS_CODE,
+        DEMO_SITE_HEALTH_CODE,
+    ):
         validate_python_source(code)
         assert "def handler(event, context)" in code
 
@@ -63,8 +75,8 @@ async def test_demo_seed_is_idempotent(db, tmp_path):
     service = RimeService(db, build_settings(tmp_path))
     await seed_demo_functions(service, "local")
     assert await seed_demo_functions(service, "local") == []
-    assert await db.fetchone("SELECT COUNT(*) AS n FROM functions") == {"n": 3}
-    assert await db.fetchone("SELECT COUNT(*) AS n FROM function_versions") == {"n": 3}
+    assert await db.fetchone("SELECT COUNT(*) AS n FROM functions") == {"n": 4}
+    assert await db.fetchone("SELECT COUNT(*) AS n FROM function_versions") == {"n": 4}
 
 
 async def test_demo_seed_updates_only_links_when_state_domain_changes(db, tmp_path):
@@ -98,6 +110,7 @@ async def test_seed_retires_only_unmodified_placeholder_demos(db, tmp_path):
         "cron-next",
         "markdown",
         "short-links",
+        "site-health",
     ]
     assert await service.get_function("hello") is None
     assert await service.get_function("slow-job") is None
@@ -105,7 +118,22 @@ async def test_seed_retires_only_unmodified_placeholder_demos(db, tmp_path):
     assert custom is not None
     assert custom["current_version"]["version"] == 1
     names = {item["name"] for item in await service.list_functions()}
-    assert names == {"counter", "cron-next", "markdown", "short-links"}
+    assert names == {"counter", "cron-next", "markdown", "short-links", "site-health"}
+
+
+async def test_demo_seed_ensures_site_health_schedule(db, tmp_path):
+    service = RimeService(db, build_settings(tmp_path))
+    await seed_demo_functions(service, "local")
+    assert await seed_demo_schedules(service) == ["site-health"]
+    schedules = await service.list_schedules()
+    assert len(schedules) == 1
+    assert schedules[0]["function"] == "site-health"
+    assert schedules[0]["cron"] == DEMO_SITE_HEALTH_CRON
+    assert schedules[0]["payload"] == {}
+    assert schedules[0]["enabled"] is True
+    assert schedules[0]["next_run_at"] is not None
+    assert await seed_demo_schedules(service) == []
+    assert len(await service.list_schedules()) == 1
 
 
 async def test_controller_lifespan_seeds_before_serving(tmp_path):
@@ -120,10 +148,12 @@ async def test_controller_lifespan_seeds_before_serving(tmp_path):
         response = await client.get("/v1/functions")
         assert response.status_code == 200
         names = [item["name"] for item in response.json()]
-        assert names == ["cron-next", "markdown", "short-links"]
+        assert names == ["cron-next", "markdown", "short-links", "site-health"]
         links = next(item for item in response.json() if item["name"] == "short-links")
         assert links["current_version"]["stateful"] is True
         assert links["current_version"]["state_domain"] == "local"
+        schedules = await app.state.service.list_schedules()
+        assert [item["function"] for item in schedules] == ["site-health"]
         assert (
             await client.put(
                 "/v1/functions/cron-next",
@@ -142,7 +172,7 @@ async def test_seeding_an_admin_enabled_app(tmp_path):
         RIME_DEMO_STATE_DOMAIN="vps",
     ) as (client, app):
         names = [item["name"] for item in (await app.state.service.list_functions())]
-        assert names == ["cron-next", "markdown", "short-links"]
+        assert names == ["cron-next", "markdown", "short-links", "site-health"]
         links = await app.state.service.get_function("short-links")
         assert links["current_version"]["state_domain"] == "vps"
 
@@ -273,3 +303,54 @@ def test_short_links_demo_persists_creates_resolves_and_lists(tmp_path, monkeypa
     ):
         with pytest.raises(ValueError):
             _run_demo(DEMO_SHORT_LINKS_CODE, event)
+
+
+class _FakeCertSocket:
+    def getpeercert(self):
+        return {"notAfter": "Jan  1 00:00:00 2030 GMT"}
+
+
+class _FakeHealthResponse:
+    status = 200
+
+    def read(self, size):
+        return b"ok"
+
+
+class _FakeHTTPSConnection:
+    fail_host = None
+
+    def __init__(self, host, port, timeout=None, context=None):
+        self.host = host
+        self.sock = _FakeCertSocket()
+
+    def connect(self):
+        if self.host == self.fail_host:
+            raise OSError("unreachable")
+
+    def request(self, *args, **kwargs):
+        return None
+
+    def getresponse(self):
+        return _FakeHealthResponse()
+
+    def close(self):
+        return None
+
+
+def test_site_health_demo_checks_targets_and_isolates_failures():
+    _FakeHTTPSConnection.fail_host = "infra.srv1971066.hstgr.cloud"
+    with patch("http.client.HTTPSConnection", _FakeHTTPSConnection):
+        result = _run_demo(DEMO_SITE_HEALTH_CODE, {})
+
+    assert result["all_ok"] is False
+    assert result["healthy"] == 2
+    assert result["total"] == 3
+    by_url = {item["url"]: item for item in result["targets"]}
+    healthy = by_url["https://rime.srv1971066.hstgr.cloud/"]
+    assert healthy["ok"] is True
+    assert healthy["status"] == 200
+    assert healthy["tls_days_left"] is not None
+    failed = by_url["https://infra.srv1971066.hstgr.cloud/"]
+    assert failed["ok"] is False
+    assert "unreachable" in failed["error"]

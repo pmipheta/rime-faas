@@ -42,7 +42,8 @@
       action: "create",
       url: "https://github.com/pmipheta/rime-faas",
       alias: "rime-demo"
-    }
+    },
+    "site-health": {}
   };
   var DEFAULT_AUTH_NOTE = "Enter the admin bearer token. It stays in this tab only and is never written to the page source.";
 

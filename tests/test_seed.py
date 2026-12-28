@@ -136,6 +136,36 @@ async def test_demo_seed_ensures_site_health_schedule(db, tmp_path):
     assert len(await service.list_schedules()) == 1
 
 
+async def test_demo_seed_updates_existing_site_health_schedule_to_daily_cron(db, tmp_path):
+    service = RimeService(db, build_settings(tmp_path))
+    await seed_demo_functions(service, "local")
+    schedule = await service.create_schedule("site-health", "*/5 * * * *", {})
+    await service.replace_schedule(schedule["id"], "*/5 * * * *", {}, enabled=False)
+
+    assert DEMO_SITE_HEALTH_CRON == "0 0 * * *"
+    assert await seed_demo_schedules(service) == ["site-health"]
+
+    schedules = await service.list_schedules()
+    assert len(schedules) == 1
+    assert schedules[0]["cron"] == "0 0 * * *"
+    assert schedules[0]["enabled"] is False
+    assert schedules[0]["payload"] == {}
+    assert await seed_demo_schedules(service) == []
+
+
+async def test_demo_seed_leaves_custom_site_health_schedules_alone(db, tmp_path):
+    service = RimeService(db, build_settings(tmp_path))
+    await seed_demo_functions(service, "local")
+    await service.create_schedule("site-health", "0 9 * * *", {"custom": True})
+
+    assert await seed_demo_schedules(service) == []
+
+    schedules = await service.list_schedules()
+    assert len(schedules) == 1
+    assert schedules[0]["cron"] == "0 9 * * *"
+    assert schedules[0]["payload"] == {"custom": True}
+
+
 async def test_controller_lifespan_seeds_before_serving(tmp_path):
     async with running_app(
         tmp_path,

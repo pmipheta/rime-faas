@@ -58,16 +58,16 @@ The version sets `stateful=true` and a `state_domain`; the runtime mounts a name
 **How is GPU capacity respected?**
 Workers advertise `RIME_GPU_COUNT`; lease eligibility sums GPU demand of already-running jobs on that worker. Docker uses `DeviceRequests` and Kubernetes limits `nvidia.com/gpu`. No physical GPU was available during the build, so this is unit-tested, not hardware-validated.
 
-**What about the public demo and auth?**
-Admin, worker and public are deliberate modes. Admin routes require a constant-time-compared bearer token; the public demo runs with `RIME_ADMIN_DISABLED=true`, public metadata reads, and rate-limited `public_invoke` functions only. The browser stores an entered admin token in `sessionStorage`; the dashboard shows an explicit read-only demo banner and never renders the Deploy form when admin is disabled.
+**What about the hosted deployment and auth?**
+Admin, worker and public are deliberate modes. Admin routes require a constant-time-compared bearer token. The hosted VPS is admin-enabled for the owner: the admin token is stored as a GitHub Actions secret and injected into `~/rime-faas/.env` on deploy, while anonymous visitors keep public metadata reads and rate-limited `public_invoke` functions. The browser stores an entered admin token in `sessionStorage`. Admin-disabled mode (`RIME_ADMIN_DISABLED=true`) remains supported: it shows an explicit read-only demo banner, never renders the Deploy form, and rejects admin routes.
 
 **How do you know it works?**
-345 unit tests (including lease/deadline races, GPU accounting, cron parsing, Docker/Kubernetes adapters and UI structure), 4 real-Docker integration tests in CI, a real chaos check where the lease owner is killed and the other worker finishes the invocation, measured benchmarks, and a live VPS deployment with a scheduled site-health job.
+347 unit tests (including lease/deadline races, GPU accounting, cron parsing, seeded daily schedule migration, Docker/Kubernetes adapters and UI structure), 4 real-Docker integration tests in CI, a real chaos check where the lease owner is killed and the other worker finishes the invocation, measured benchmarks, and a live VPS deployment with a scheduled daily site-health job.
 
 ## What to show live (2–3 minutes)
 
-1. Open the public control room and point out the **read-only demo banner** and the four public functions; invoke `markdown` and open the invocation drawer to show result + logs.
-2. On the local admin-enabled stack (`rime up`), sign in with the admin token from `.env`, use the **Deploy** form to publish a small Python handler with public invoke, then invoke it from the console.
+1. Open the hosted control room and point out the four public functions; invoke `markdown` and open the invocation drawer to show result + logs.
+2. Sign in with the owner's admin token on the hosted VPS (or on the local `rime up` stack), use the **Deploy** form to publish a small Python handler with public invoke, then invoke it from the console.
 3. Show `rime doctor`, `rime functions`, `rime schedules`, and the invocation ledger in the dashboard.
 4. If asked about failure recovery, explain the lease/reaper path from the architecture document (and mention the chaos evidence in `docs/evidence/chaos-worker-loss.txt`).
 

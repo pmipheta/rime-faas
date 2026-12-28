@@ -571,7 +571,8 @@ def handler(event, context):
     }
 """
 
-DEMO_SITE_HEALTH_CRON = "*/5 * * * *"
+# 00:00 UTC every day (07:00 Asia/Bangkok).
+DEMO_SITE_HEALTH_CRON = "0 0 * * *"
 DEMO_SITE_HEALTH_CODE = r"""import ssl
 import time
 from datetime import datetime, timezone
@@ -667,8 +668,8 @@ DEMO_DESCRIPTIONS = {
         "Create, resolve and list short codes backed by a durable /state link registry."
     ),
     "site-health": (
-        "Runs every five minutes. Check uptime, response time and TLS certificate days left "
-        "for my public project sites."
+        "Runs once daily at 00:00 UTC. Check uptime, response time and TLS certificate days "
+        "left for my public project sites."
     ),
 }
 
@@ -791,8 +792,29 @@ async def seed_demo_functions(service: Any, state_domain: str = "local") -> list
 
 
 async def seed_demo_schedules(service: Any) -> list[str]:
-    """Ensure the demo site-health function has its recurring schedule."""
-    if any(schedule["function"] == "site-health" for schedule in await service.list_schedules()):
+    """Ensure the demo site-health schedule exists and uses the seeded cron.
+
+    An older seeded schedule is migrated in place to the daily cron while keeping
+    its enabled state. A schedule with a custom payload (or several schedules for
+    the same function) belongs to the operator and is left alone.
+    """
+    existing = [
+        schedule
+        for schedule in await service.list_schedules()
+        if schedule["function"] == "site-health"
+    ]
+    if not existing:
+        await service.create_schedule("site-health", DEMO_SITE_HEALTH_CRON, {})
+        return ["site-health"]
+    if len(existing) != 1:
         return []
-    await service.create_schedule("site-health", DEMO_SITE_HEALTH_CRON, {})
+    schedule = existing[0]
+    if schedule["payload"] not in (None, {}) or schedule["cron"] == DEMO_SITE_HEALTH_CRON:
+        return []
+    await service.replace_schedule(
+        schedule["id"],
+        DEMO_SITE_HEALTH_CRON,
+        schedule["payload"] or {},
+        enabled=bool(schedule["enabled"]),
+    )
     return ["site-health"]

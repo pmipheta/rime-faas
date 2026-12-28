@@ -103,7 +103,7 @@ The app lifespan starts a scheduler loop (default every 5 seconds; `RIME_SCHEDUL
 
 Scheduler-created work bypasses the public rate limiter, then follows the normal lease, retry, timeout and logging path. Deleting a function cascades its schedules. Replacing a schedule keeps a pending `next_run_at` when the cron expression is unchanged and the schedule stays enabled; disabling clears `next_run_at`. Cron is always UTC; there is no catch-up, backfill, jitter or alert delivery.
 
-The demo seeder adds `site-health` and a `*/5 * * * *` schedule for it. It checks three fixed HTTPS hosts for status, latency and TLS certificate days remaining, isolating failures per host. Live proof from the public deployment, including a zero-invocation baseline, is in [scheduled-site-health.txt](evidence/scheduled-site-health.txt).
+The demo seeder ensures `site-health` has a `0 0 * * *` schedule (daily at 00:00 UTC). On startup it migrates an existing seeded schedule with an empty payload to that cron while preserving its enabled state, and leaves custom schedules alone. The function checks three fixed HTTPS hosts for status, latency and TLS certificate days remaining, isolating failures per host. Historical live proof from the earlier five-minute cadence, including a zero-invocation baseline, is in [scheduled-site-health.txt](evidence/scheduled-site-health.txt).
 
 ## Warm pools, scale-to-zero and logs
 
@@ -179,7 +179,7 @@ Function source and environment are never returned by public read APIs. Invocati
 ## Known limits
 
 - Controller is a single writer and single point of failure; SQLite is local state. Horizontal scaling applies to workers, not the controller. A shared database would be the next step for controller HA.
-- Container isolation is not a hard multi-tenant boundary. The worker needs a Docker socket or Kubernetes pod-create rights. The public deployment disables the admin API; only audited demo functions are public.
+- Container isolation is not a hard multi-tenant boundary. The worker needs a Docker socket or Kubernetes pod-create rights. The hosted VPS is admin-enabled for the owner (the admin token is injected from a GitHub Actions secret), so that token must be treated as host-level power; admin-disabled mode (`RIME_ADMIN_DISABLED=true`) remains available for untrusted public showcases.
 - Kubernetes stateful functions use RWO PVCs; multi-node use requires a storage class/domain that makes the volume accessible or all relevant workers on one node.
 - Stateful functions run with one active invocation. They are not a distributed database.
 - Image tags are mutable. Pin digests for stable content.

@@ -1,0 +1,172 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  unit:
+    name: Lint and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and dev tools
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+
+      - name: Unit tests with coverage gate
+        run: >
+          pytest -m "not integration" -q
+          --cov=rime_faas --cov-report=term-missing --cov-fail-under=80
+
+  integration:
+    name: Real Docker integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: unit
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package
+        run: python -m pip install -e ".[dev]"
+
+      - name: Build the function runtime image
+        run: docker build -f docker/runtime-python.Dockerfile -t rime-runtime-python:local .
+
+      - name: Build the example OCI function image
+        run: docker build -t rime-example-image:local examples/image-function
+
+      - name: Run real-container tests
+        run: pytest -m integration -v
+
+  images:
+    name: Build and push image ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: [unit, integration]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: rime-faas-controller
+            dockerfile: docker/controller.Dockerfile
+          - image: rime-faas-worker
+            dockerfile: docker/worker.Dockerfile
+          - image: rime-runtime-python
+            dockerfile: docker/runtime-python.Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to VPS
+    runs-on: [self-hosted, rime-deploy]
+    timeout-minutes: 20
+    needs: images
+    if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: rime-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync Compose deployment
+        run: |
+          mkdir -p "$HOME/rime-faas"
+          cp docker-compose.prod.yml "$HOME/rime-faas/docker-compose.prod.yml"
+          test -f "$HOME/rime-faas/.env"
+          chmod 600 "$HOME/rime-faas/.env"
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Pull and deploy
+        run: |
+          cd "$HOME/rime-faas"
+          IMAGE_TAG="sha-$GITHUB_SHA"
+          if grep -q '^IMAGE_TAG=' .env; then
+            sed -i "s|^IMAGE_TAG=.*|IMAGE_TAG=$IMAGE_TAG|" .env
+          else
+            echo "IMAGE_TAG=$IMAGE_TAG" >> .env
+          fi
+          docker network inspect rime-sandbox >/dev/null 2>&1 || docker network create rime-sandbox
+          docker pull "ghcr.io/pmipheta/rime-runtime-python:$IMAGE_TAG"
+          docker compose -f docker-compose.prod.yml pull app worker
+          docker compose -f docker-compose.prod.yml up -d --remove-orphans
+          echo "$GITHUB_SHA" > .deployed-sha
+
+      - name: Smoke test controller
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:16000/v1/system > /dev/null; then
+              echo "controller is up"
+              exit 0
+            fi
+            echo "waiting for controller ($attempt/30)"
+            sleep 2
+          done
+          cd "$HOME/rime-faas"
+          docker compose -f docker-compose.prod.yml logs --tail 80 app worker
+          exit 1
+
+      - name: Smoke test public HTTPS
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS https://rime.srv1971066.hstgr.cloud/v1/system > /dev/null; then
+              echo "public HTTPS is up"
+              exit 0
+            fi
+            echo "waiting for public HTTPS ($attempt/30)"
+            sleep 2
+          done
+          exit 1

@@ -1,6 +1,6 @@
 LIVE SCHEDULED FUNCTION CHECK
 https://rime.srv1971066.hstgr.cloud
-captured_at_utc: 2026-12-28T09:40:23Z
+captured_at_utc: 2026-12-28T09:45:33Z
 
 No manual site-health invocation was made at or before the baseline below.
 The invocation shown here appeared on its own from the seeded schedule.
@@ -64,5 +64,12 @@ result:
   "request_id": "inv_49b0cfcbbe201ded108d4309"
 }
 
-site-health invocations currently visible: 1
+
+=== SUBSEQUENT AUTOMATIC INVOCATIONS ===
+id: inv_d336f6e996fb415c86007616
+  queued_at: 2026-12-28T09:45:02.870Z  finished_at: 2026-12-28T09:45:09.255Z  status: succeeded  cold_start: True
+  first log: site-health: 3/3 targets healthy at 2026-12-28T09:45:09Z
+
+site-health invocations currently visible: 2
+All invocations shown here were created by the seeded schedule; this work sent no manual site-health invocation to the live deployment.
 The public catalog is read-only; the public deployment has admin disabled.

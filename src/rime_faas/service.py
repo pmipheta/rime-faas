@@ -27,6 +27,7 @@ _LATEST_VERSION_SQL = (
 )
 
 INVOCATION_STATUSES = ("queued", "running", "succeeded", "failed", "timed_out")
+TERMINAL_STATUSES = ("succeeded", "failed", "timed_out")
 _WORKER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 _INVOCATION_SELECT = (

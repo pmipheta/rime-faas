@@ -337,12 +337,12 @@ def deploy_command(
         if default_code.is_file():
             code = default_code
         else:
-            raise typer.BadParameter(
+            _fail_message(
                 "pass --code handler.py or --image <reference> "
                 "(no ./handler.py found in the current directory)"
             )
     if code is not None and image is not None:
-        raise typer.BadParameter("pass exactly one of --code or --image")
+        _fail_message("pass exactly one of --code or --image")
     payload: dict[str, Any] = {
         "description": description,
         "timeout_seconds": timeout,

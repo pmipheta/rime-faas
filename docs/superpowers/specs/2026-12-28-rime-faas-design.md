@@ -29,7 +29,7 @@ The name **Rime** is frost that forms when cold air meets a surface — a small 
 - Billing, quotas per tenant, organizations, RBAC beyond admin/worker/read roles.
 - A distributed controller or controller HA. The controller is a deliberate single writer. Workers are distributed, the controller is not.
 - Postgres or an external message broker. The SQLite ledger is durable locally; a multi-host controller needs a later storage abstraction.
-- Source-to-image builds, arbitrary Python packages in code functions (use an image function), streaming function responses, secrets management, cron triggers, or HTTP route triggers.
+- Source-to-image builds, arbitrary Python packages in code functions (use an image function), streaming function responses, secrets management, or HTTP route triggers. Cron triggers and the seeded site-health monitor were added by the scheduler addendum below.
 - Real GPU verification. No NVIDIA GPU is available in the build environment; request construction and scheduling will be tested with fakes, and this must be stated honestly in docs and resume material.
 
 ## Constraints
@@ -81,9 +81,10 @@ The controller is the only writer to the ledger. Workers have no shared memory o
 - `rime_faas.config.Settings`: environment-driven settings, validated at startup. Two tokens (admin and worker) must be non-empty unless admin is disabled and must differ.
 - `rime_faas.models`: Pydantic request/response models and pure validation of functions, versions, and invocations.
 - `rime_faas.db.Database`: one `aiosqlite` connection protected by an asyncio lock, explicit `BEGIN IMMEDIATE` write transactions, `PRAGMA foreign_keys=ON`, WAL, `user_version` schema migration.
-- `rime_faas.service.RimeService`: all business rules: publish, lookup, invoke, idempotency, lease/reap, heartbeat/deregister, logs, completion, overview, metrics. The HTTP layer never writes SQL.
+- `rime_faas.service.RimeService`: all business rules: publish, lookup, invoke, idempotency, lease/reap, heartbeat/deregister, logs, completion, overview, metrics, and schedule CRUD/due execution. The HTTP layer never writes SQL.
+- `rime_faas.cron`: five-field UTC cron parser and next-run calculation shared by the schedule API, scheduler loop and cron-next demo.
 - `rime_faas.auth`: constant-time bearer-token checks and an in-memory sliding-window rate limiter for public invokes.
-- `rime_faas.api`: FastAPI app factory, dependencies, routes, SSE, static UI mounting, lifespan reaper task.
+- `rime_faas.api`: FastAPI app factory, dependencies, routes, SSE, static UI mounting, lifespan reaper and scheduler tasks, admin schedule routes.
 - `rime_faas.worker.Worker`: the worker loop and state machine; runtime-agnostic.
 - `rime_faas.runtime.base`: runtime protocol and log/data types.
 - `rime_faas.runtime.docker_runtime`: container spec builder and Docker lifecycle/logs.
@@ -191,8 +192,9 @@ Tokens must not appear in URLs, logs, static assets, HTML, or Git. Admin token c
 - `invocations(id TEXT PK, function_id, version_id, status, payload_json, result_json, error, attempts, max_attempts, worker_id, lease_token, lease_expires_at, deadline_at, queued_at, started_at, finished_at, cold_start, queue_ms, startup_ms, run_ms, idempotency_key, created_at, updated_at)` plus unique partial index on `(function_id, idempotency_key)` and indexes on `(status, queued_at)` and `(function_id, queued_at)`. `deadline_at` is set on first lease. Times are epoch seconds (floats) for simple ordering; API converts to ISO-8601 UTC.
 - `invocation_logs(id INTEGER PK, invocation_id, ts, stream, line)` with cascade delete.
 - `workers(id TEXT PK, name, runtime, version, max_slots, gpu_count, labels_json, instances_json, registered_at, last_heartbeat_at)`
+- `schedules(id TEXT PK, function_id FK cascade, cron, payload_json, enabled, next_run_at, last_run_at, last_invocation_id, created_at, updated_at)` with indexes on `(enabled, next_run_at)` and `function_id` (schema version 2).
 
-The schema version is stored in `PRAGMA user_version`; migration code raises a clear error for a newer unknown version.
+The schema version is stored in `PRAGMA user_version`; migration code upgrades v1 databases to v2 and raises a clear error for a newer unknown version.
 
 ### Dashboard and observability
 
@@ -204,8 +206,8 @@ The schema version is stored in `PRAGMA user_version`; migration code raises a c
 
 ### Deployment
 
-- **Local:** `docker compose up --build` starts controller (`127.0.0.1:16000` → 8000), one worker with the Docker socket, and builds the runtime image. `docker compose exec app python -m rime_faas.demo_seed` (or `make demo`) loads hello/counter/slow-job. Admin enabled; public read on; tokens from ignored `.env`.
-- **VPS:** new hostname `rime.srv1971066.hstgr.cloud` (wildcard DNS already resolves), Traefik labels and Let's Encrypt, Compose stack in `/home/deployer/rime-faas`, GHCR images by commit SHA, persistent controller volume. `RIME_ADMIN_DISABLED=true`, `RIME_PUBLIC_READ=true`, public invoke rate-limited, only seeded public functions (`hello`, `counter`, `slow-job`) exist. Controller is bound to localhost and Traefik. Worker joins an internal controller network and a `rime-sandbox` network for function containers; function ports are not published. A dedicated self-hosted GitHub runner `vps-rime-deploy` handles deployment after CI success. The VPS `.env` backup stays in `/home/deployer/atlas-backups/` or another private backup directory; no precious data is stored in the demo volumes beyond the counter.
+- **Local:** `docker compose up --build` starts controller (`127.0.0.1:16000` → 8000), one worker with the Docker socket, and builds the runtime image. With `RIME_SEED_DEMO=true` the controller seeds the useful demo functions and the site-health schedule during startup. Admin enabled; public read on; tokens from ignored `.env`.
+- **VPS:** new hostname `rime.srv1971066.hstgr.cloud` (wildcard DNS already resolves), Traefik labels and Let's Encrypt, Compose stack in `/home/deployer/rime-faas`, GHCR images by commit SHA, persistent controller volume. `RIME_ADMIN_DISABLED=true`, `RIME_PUBLIC_READ=true`, public invoke rate-limited; the deployed demo now seeds the four useful public functions (`cron-next`, `markdown`, `short-links`, `site-health`) and one site-health schedule. Controller is bound to localhost and Traefik. Worker joins an internal controller network and a `rime-sandbox` network for function containers; function ports are not published. A dedicated self-hosted GitHub runner `vps-rime-deploy` handles deployment after CI success. The VPS `.env` backup stays in `/home/deployer/atlas-backups/` or another private backup directory; no precious data is stored in the demo volumes beyond the counter.
 - **Kubernetes:** `deploy/k8s` kustomize base (namespace, service accounts/RBAC, controller Deployment + Service + PVC, worker Deployment, runtime image reference) and a local overlay with local image tags. Images are pulled to Docker Desktop and verified in-cluster.
 
 ### Testing and done criteria
@@ -265,3 +267,14 @@ An independent review of the complete implementation found one critical and five
 5. **Public invoke bodies are bounded while streaming.** The API prechecks `Content-Length` and reads `request.stream()` incrementally, stopping at `max_payload_bytes` instead of buffering an unbounded body first.
 
 Minor follow-ups not required for merge: the Kubernetes worker runtime is not yet non-root/read-only-rootfs, and idle polling is a constant cadence without long-poll/jitter.
+
+## Scheduled functions addendum (2026-12-28)
+
+This addendum supersedes the non-goal wording and the v1-only schema list above. Cron triggers, the durable schedule store and the seeded site-health monitor are now in scope and implemented.
+
+1. **Durable schedules.** Schema version 2 adds `schedules`. A schedule belongs to a function (cascade delete), stores a normalized five-field cron expression, a JSON payload validated by the invoke payload rules, an enabled flag, the next and last run times, and the last invocation id. The cron parser supports lists, ranges, steps, names and macros and rejects invalid or impossible schedules.
+2. **Admin API only.** `GET/POST /v1/schedules` and `GET/PUT/DELETE /v1/schedules/{id}` require an admin token. `RIME_ADMIN_DISABLED=true` rejects them with `403 admin_disabled` before validation; a missing/wrong token gets `401 unauthorized`. Public reads do not expose schedules. Replace preserves a pending next run when the cron is unchanged and the schedule stays enabled; disabling clears it.
+3. **Atomic trigger.** A scheduler task started by the app lifespan polls every `RIME_SCHEDULER_INTERVAL_SECONDS` (default 5 s, 0 disables). Each pass selects up to 100 due enabled schedules and, in one write transaction, queues an invocation at the function's latest version and advances `next_run_at` from now. Missed intervals are skipped, not replayed in a burst. Scheduler invocations then use the normal lease/retry/timeout/log path and bypass only the public caller rate limiter.
+4. **Real seeded job.** `site-health` is a public demo function scheduled `*/5 * * * *`. It requests three fixed HTTPS portfolio hosts, records status, latency, TLS certificate days remaining and per-host errors, and reports healthy/all_ok counts. The schedule is created idempotently by `seed_demo_schedules` during controller startup under `RIME_SEED_DEMO=true`. Results are visible only in the public invocation ledger; there is no email/webhook alerting.
+5. **Tests.** Unit coverage was expanded for parsing, schedule CRUD, due execution, latest-version selection, no catch-up, cascade deletion, API auth/validation, schema v1→v2 migration, seed idempotency and site-health behavior. The live demo remains admin-disabled, read-only for public viewers, with only the seeded four functions public.
+

@@ -29,8 +29,8 @@ Rime separates the control plane from execution. A small durable controller owns
 
 - ```rime_faas.api:create_app``` is the FastAPI factory. It serves the REST API, the static dashboard at `/ui/`, OpenAPI docs at `/docs` and Prometheus text metrics at `/metrics`.
 - `RimeService` in `rime_faas/service.py` owns every business rule and is the only code that writes to SQLite. One serialized connection with `BEGIN IMMEDIATE` write transactions keeps invariants atomic even when requests race. WAL mode still lets a backup process read.
-- The ledger stores functions, immutable versions, invocations, logs, workers and lease state. Times are epoch seconds; the API converts them to ISO-8601 UTC.
-- The background reaper expires leases and invocation deadlines even when no worker is polling. Lease, heartbeat and deregister requests also reap before acting.
+- The ledger stores functions, immutable versions, invocations, logs, workers, leases and cron schedules (schema version 2). Times are epoch seconds; the API converts them to ISO-8601 UTC.
+- The background reaper expires leases and invocation deadlines even when no worker is polling. Lease, heartbeat and deregister requests also reap before acting. A separate scheduler loop creates invocations for due schedules.
 
 ## Function versions
 
@@ -67,6 +67,16 @@ Each version holds its runtime (`python` or `image`), source/image reference, so
 - An expired lease is requeued while attempts remain and budget is left; if the invocation deadline has passed it becomes `timed_out`; after `RIME_MAX_ATTEMPTS` (3 by default) without a successful owner it becomes `failed`.
 - Worker deregistration requeues its running invitations immediately. An ungraceful worker death is recovered by the reaper.
 - Delivery is at-least-once. A worker can have started a request and then lost its lease; the second worker runs the same invocation. Tokens fence stale completions, not duplicate side effects.
+
+## Scheduled functions
+
+Schedules are durable rows in the `schedules` table, managed only through the admin endpoints `GET/POST /v1/schedules` and `GET/PUT/DELETE /v1/schedules/{id}`. Each row references a function and stores a five-field UTC cron expression, a JSON payload validated like an invoke event, `enabled`, `next_run_at`, `last_run_at` and `last_invocation_id`. The parser normalizes lists, ranges, steps, names and macros, and rejects invalid or impossible expressions.
+
+The app lifespan starts a scheduler loop (default every 5 seconds; `RIME_SCHEDULER_INTERVAL_SECONDS=0` disables it). Each pass runs `RimeService.run_due_schedules` in one `BEGIN IMMEDIATE` transaction: it selects up to 100 enabled schedules whose `next_run_at <= now`, creates a queued invocation using the function's latest version, then advances `next_run_at` from the current time. The check and advance are atomic, so a due slot creates one invocation. Intervals missed while the controller was down are skipped rather than replayed in a burst, and each due schedule creates at most one invocation per pass.
+
+Scheduler-created work bypasses the public rate limiter, then follows the normal lease, retry, timeout and logging path. Deleting a function cascades its schedules. Replacing a schedule keeps a pending `next_run_at` when the cron expression is unchanged and the schedule stays enabled; disabling clears `next_run_at`. Cron is always UTC; there is no catch-up, backfill, jitter or alert delivery.
+
+The demo seeder adds `site-health` and a `*/5 * * * *` schedule for it. It checks three fixed HTTPS hosts for status, latency and TLS certificate days remaining, isolating failures per host.
 
 ## Warm pools, scale-to-zero and logs
 
@@ -148,6 +158,7 @@ Function source and environment are never returned by public read APIs. Invocati
 - Image tags are mutable. Pin digests for stable content.
 - Logs can lose their final tail if a worker is killed between upload and completion.
 - Worker startup cleanup only knows its own worker id. Pods/containers left by a permanently retired worker need a janitor or manual cleanup.
+- Schedules are only as available as the single controller. There is no catch-up after downtime, no timezone selection and no notification channel; monitor results stay in the invocation ledger.
 - GPU hardware was not available for validation. See the design doc for full scope and non-goals.
 
 More detail: [design specification](superpowers/specs/2026-12-28-rime-faas-design.md), [implementation plan](superpowers/plans/2026-12-28-rime-faas.md), [security](security.md), [benchmarks](benchmarks.md).

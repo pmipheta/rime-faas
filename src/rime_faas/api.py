@@ -94,6 +94,23 @@ class CompletionRequest(BaseModel):
     run_ms: float | None = None
 
 
+class ScheduleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    function: str
+    cron: str = Field(min_length=1, max_length=120)
+    payload: Any = None
+    enabled: bool = True
+
+
+class ScheduleReplaceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cron: str = Field(min_length=1, max_length=120)
+    payload: Any = None
+    enabled: bool = True
+
+
 def _sse_event(name: str, data: dict[str, Any]) -> str:
     return f"event: {name}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
@@ -263,6 +280,17 @@ async def _reaper_loop(service: RimeService, interval: float) -> None:
             LOG.exception("lease reaper pass failed")
 
 
+async def _scheduler_loop(service: RimeService, interval: float) -> None:
+    while True:
+        try:
+            created = await service.run_due_schedules()
+            if created:
+                LOG.info("scheduler queued %d invocation(s)", len(created))
+        except Exception:
+            LOG.exception("schedule runner pass failed")
+        await asyncio.sleep(interval)
+
+
 def _error_response(error: ServiceError) -> JSONResponse:
     content: dict[str, Any] = {"detail": error.message, "code": error.code}
     content.update(error.extra)
@@ -282,19 +310,31 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
         application.state.db = database
         application.state.service = service
         if resolved.seed_demo:
-            from rime_faas.seed import seed_demo_functions
+            from rime_faas.seed import seed_demo_functions, seed_demo_schedules
 
             seeded = await seed_demo_functions(service, resolved.demo_state_domain)
             if seeded:
                 LOG.info("seeded demo functions: %s", ", ".join(seeded))
+            seeded_schedules = await seed_demo_schedules(service)
+            if seeded_schedules:
+                LOG.info("seeded demo schedules: %s", ", ".join(seeded_schedules))
         reaper_task: asyncio.Task[None] | None = None
+        scheduler_task: asyncio.Task[None] | None = None
         if start_reaper and resolved.reaper_interval_seconds > 0:
             reaper_task = asyncio.create_task(
                 _reaper_loop(service, resolved.reaper_interval_seconds)
             )
+        if start_reaper and resolved.scheduler_interval_seconds > 0:
+            scheduler_task = asyncio.create_task(
+                _scheduler_loop(service, resolved.scheduler_interval_seconds)
+            )
         try:
             yield
         finally:
+            if scheduler_task is not None:
+                scheduler_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await scheduler_task
             if reaper_task is not None:
                 reaper_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -334,7 +374,11 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
                     },
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-        elif request.method in {"PUT", "DELETE"} and path.startswith("/v1/functions/"):
+        elif (
+            (request.method in {"PUT", "DELETE"} and path.startswith("/v1/functions/"))
+            or path == "/v1/schedules"
+            or path.startswith("/v1/schedules/")
+        ):
             if resolved.admin_disabled:
                 return JSONResponse(
                     status_code=403,
@@ -409,6 +453,47 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
     async def remove_function(name: str, request: Request) -> Response:
         _require_admin(request)
         await _service(request).delete_function(name)
+        return Response(status_code=204)
+
+    @application.get("/v1/schedules")
+    async def list_schedules(request: Request) -> dict[str, Any]:
+        _require_admin(request)
+        return {"items": await _service(request).list_schedules()}
+
+    @application.post("/v1/schedules", status_code=201)
+    async def create_schedule(payload: ScheduleCreateRequest, request: Request) -> dict[str, Any]:
+        _require_admin(request)
+        return await _service(request).create_schedule(
+            payload.function,
+            payload.cron,
+            payload.payload,
+            enabled=payload.enabled,
+        )
+
+    @application.get("/v1/schedules/{schedule_id}")
+    async def get_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+        _require_admin(request)
+        schedule = await _service(request).get_schedule(schedule_id)
+        if schedule is None:
+            raise NotFoundError(f"schedule {schedule_id!r} not found")
+        return schedule
+
+    @application.put("/v1/schedules/{schedule_id}")
+    async def replace_schedule(
+        schedule_id: str, payload: ScheduleReplaceRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_admin(request)
+        return await _service(request).replace_schedule(
+            schedule_id,
+            payload.cron,
+            payload.payload,
+            enabled=payload.enabled,
+        )
+
+    @application.delete("/v1/schedules/{schedule_id}", status_code=204)
+    async def delete_schedule(schedule_id: str, request: Request) -> Response:
+        _require_admin(request)
+        await _service(request).delete_schedule(schedule_id)
         return Response(status_code=204)
 
     @application.post("/v1/functions/{name}/invoke")

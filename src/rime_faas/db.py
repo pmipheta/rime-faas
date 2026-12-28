@@ -10,7 +10,7 @@ import aiosqlite
 
 from rime_faas.errors import MigrationError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS functions (
@@ -105,6 +105,24 @@ CREATE TABLE IF NOT EXISTS workers (
 );
 """
 
+SCHEMA_V2 = """
+CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    function_id INTEGER NOT NULL REFERENCES functions(id) ON DELETE CASCADE,
+    cron TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at REAL,
+    last_run_at REAL,
+    last_invocation_id TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_schedules_function ON schedules(function_id);
+"""
+
 
 class _Transaction:
     def __init__(self, connection: aiosqlite.Connection) -> None:
@@ -186,6 +204,10 @@ class Database:
                 raise MigrationError(f"Invalid database schema version {version}")
             if version == 0:
                 await connection.executescript(SCHEMA_V1)
+                await connection.execute("PRAGMA user_version = 1")
+                version = 1
+            if version < SCHEMA_VERSION:
+                await connection.executescript(SCHEMA_V2)
                 await connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:

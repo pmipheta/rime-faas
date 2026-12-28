@@ -58,6 +58,7 @@ class Settings:
     heartbeat_seconds: float = 3.0
     offline_after_seconds: float = 15.0
     reaper_interval_seconds: float = 2.0
+    scheduler_interval_seconds: float = 5.0
     max_attempts: int = 3
     max_payload_bytes: int = 1_000_000
     max_log_lines: int = 2000
@@ -99,6 +100,10 @@ class Settings:
             ),
             reaper_interval_seconds=_parse_float(
                 source.get("RIME_REAPER_INTERVAL_SECONDS", "2"), "RIME_REAPER_INTERVAL_SECONDS"
+            ),
+            scheduler_interval_seconds=_parse_float(
+                source.get("RIME_SCHEDULER_INTERVAL_SECONDS", "5"),
+                "RIME_SCHEDULER_INTERVAL_SECONDS",
             ),
             max_attempts=_parse_int(source.get("RIME_MAX_ATTEMPTS", "3"), "RIME_MAX_ATTEMPTS"),
             max_payload_bytes=_parse_int(
@@ -147,6 +152,8 @@ class Settings:
             )
         if self.reaper_interval_seconds < 0:
             raise ConfigurationError("RIME_REAPER_INTERVAL_SECONDS must be >= 0")
+        if self.scheduler_interval_seconds < 0:
+            raise ConfigurationError("RIME_SCHEDULER_INTERVAL_SECONDS must be >= 0")
         if self.max_attempts < 1:
             raise ConfigurationError("RIME_MAX_ATTEMPTS must be >= 1")
         for name in (

@@ -6,7 +6,7 @@ Rime is a self-hosted function runner for trusted operators and trusted (or care
 
 There are two independent bearer tokens:
 
-- **Admin token** (`RIME_ADMIN_TOKEN`): publish/delete functions, invoke any function, and read every invocation's payload, result, error and logs.
+- **Admin token** (`RIME_ADMIN_TOKEN`): publish/delete functions, create/update/delete cron schedules, invoke any function, and read every invocation's payload, result, error and logs.
 - **Worker token** (`RIME_WORKER_TOKEN`): internal lease, heartbeat, logs and completion endpoints only.
 - Tokens must differ and are compared in constant time. They are never written to static UI files or logs. A missing or wrong token returns 401; admin-disabled mode returns 403 even for a valid admin token.
 
@@ -15,7 +15,7 @@ Environment switches:
 - `RIME_PUBLIC_READ=true` allows anonymous metadata reads (functions, workers, overview, metrics) and lists.
 - Public invocation of a function requires its current version to have `public_invoke=true`. Those invocations are rate limited per client IP (default 20/min; public VPS demo 12/min). Admin invokes are not rate limited.
 - Invocation detail, logs and SSE are readable without auth only for versions with `public_invoke=true`; non-public invocation details require admin. In admin-disabled mode they return `403 details_restricted`.
-- `RIME_ADMIN_DISABLED=true` removes all admin capability, including in the API and UI, regardless of supplied tokens. The public deployment at `rime.srv1971066.hstgr.cloud` uses this setting with `RIME_PUBLIC_READ=true` and only the three seeded public demo functions.
+- `RIME_ADMIN_DISABLED=true` removes all admin capability, including in the API and UI, regardless of supplied tokens. The public deployment at `rime.srv1971066.hstgr.cloud` uses this setting with `RIME_PUBLIC_READ=true` and only the four seeded public demo functions. Schedule routes are rejected with `403 admin_disabled` before request validation, like the other admin routes.
 
 The dashboard's admin sign-in validates the token through `/v1/auth`, stores it in `sessionStorage` only, and offers a Sign out button. There is no default username/password and no browser Basic Auth prompt. The CLI reads `RIME_ADMIN_TOKEN` from the environment; prefer that to passing `--token` in shell history.
 
@@ -23,6 +23,7 @@ The dashboard's admin sign-in validates the token through `/v1/auth`, stores it 
 
 - Admin API disabled; no admin credentials exist on the server for the demo.
 - Only pre-registered functions are public; anyone can invoke them and read their results/logs, so those functions must not hold secrets or perform sensitive actions.
+- The public demo has one seeded `*/5 * * * *` schedule for `site-health`. Its automatic invocations bypass the public caller rate limit but appear in the same public ledger. No schedule can be created remotely while admin is disabled.
 - The demo's `short-links` registry is intentionally stateful and public; stored mappings are visible and not confidential.
 - The worker has access to the host Docker socket. The container boundary is the isolation boundary, so arbitrary admin-created functions would be equivalent to code execution with worker privileges. That is why the public demo has admin disabled and why only audited demo functions are enabled.
 - The VPS worker token lives only in `/home/deployer/rime-faas/.env` (mode 600). It is not in Git. The compose file hardcodes `RIME_ADMIN_DISABLED=true` and public read for the demo.
@@ -36,11 +37,11 @@ The dashboard's admin sign-in validates the token through `/v1/auth`, stores it 
 
 ## Network and secrets
 
-- The controller API is bound to localhost on the VPS; Traefik terminates TLS and forwards only HTTPS. The worker and controller share an internal Compose network; function containers live on a separate `rime-sandbox` network and have no route to the controller. Egress from function containers is not blocked in v1.
+- The controller API is bound to localhost on the VPS; Traefik terminates TLS and forwards only HTTPS. The worker and controller share an internal Compose network; function containers live on a separate `rime-sandbox` network and have no route to the controller. Egress from function containers is not blocked in v1. The seeded `site-health` function makes outbound HTTPS GET requests to three fixed `.hstgr.cloud` hosts every five minutes and records status, latency and TLS expiry in the public ledger.
 - Use digest-pinned images for reproducible content. Tags can move between pulls.
 - Keep real tokens in an ignored `.env` or a secrets manager. Rotate after any exposure. Both demo apps referenced in earlier work share a short password; that password is not present in this repository and should not be reused for Rime admin access.
 - Worker tokens should be unique per environment. VPS provisioning creates a random value; local examples use placeholders that must be replaced.
 
 ## Reporting and known gaps
 
-No hard multi-tenant isolation, admission of untrusted code, secrets vault, billing/quota enforcement, controller HA, or egress firewall exists in v1. The worker's Docker socket and pod-create permissions are high-value targets. If you need to run untrusted code, place workers behind gVisor/Kata/Firecracker or a dedicated strong isolation boundary, add per-tenant quotas/rate limits, and do not enable admin access on a public endpoint. The project design document records these as explicit non-goals and next steps.
+No hard multi-tenant isolation, admission of untrusted code, secrets vault, billing/quota enforcement, controller HA, or egress firewall exists in v1. Cron scheduling has no alert delivery, timezone selection or catch-up after controller downtime. The worker's Docker socket and pod-create permissions are high-value targets. If you need to run untrusted code, place workers behind gVisor/Kata/Firecracker or a dedicated strong isolation boundary, add per-tenant quotas/rate limits, and do not enable admin access on a public endpoint. The project design document records these as explicit non-goals and next steps.

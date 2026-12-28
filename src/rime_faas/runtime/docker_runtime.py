@@ -375,6 +375,9 @@ class DockerRuntime:
                 network=self.network,
             )
             container = await asyncio.to_thread(self.client.containers.run, **kwargs)
+            # containers.run returns the object created before networking metadata is
+            # refreshed; reload so NetworkSettings shows the assigned IP/port.
+            await asyncio.to_thread(container.reload)
             base_url = self._resolve_base_url(container, self.network, host_port)
             await self._wait_until_ready(container, base_url)
         except asyncio.CancelledError:

@@ -279,14 +279,20 @@ class Worker:
             await self._sleep_or_stop(self.heartbeat_seconds)
 
     async def _poll_loop(self) -> None:
+        idle_delay = self.poll_interval
+        max_idle_delay = max(self.poll_interval, 1.0)
         while not self._stop_event.is_set():
             try:
                 if len(self._tasks) < self.max_slots:
                     spawned = await self.lease_and_spawn()
                     if spawned:
+                        idle_delay = self.poll_interval
                         await asyncio.sleep(0)
                         continue
-                await self._sleep_or_stop(self.poll_interval)
+                    await self._sleep_or_stop(idle_delay)
+                    idle_delay = min(idle_delay * 1.6, max_idle_delay)
+                else:
+                    await self._sleep_or_stop(min(self.poll_interval, 0.1))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -778,6 +784,8 @@ def main() -> None:
         level=os.environ.get("RIME_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
         asyncio.run(_run_worker_from_env())
     except KeyboardInterrupt:

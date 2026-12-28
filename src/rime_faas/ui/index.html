@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Rime — a distributed, scale-to-zero FaaS engine for Python functions and containers.">
+  <meta name="theme-color" content="#070d18">
+  <title>Rime — Serverless control room</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preload" href="fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-rime" viewBox="0 0 32 32">
+      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M16 4v24M5.6 10l20.8 12M26.4 10 5.6 22"></path>
+        <path d="M13 6.5 16 9l3-2.5M13 25.5 16 23l3 2.5"></path>
+        <path d="m7.4 13.7 3.8.3.3-3.8M24.6 18.3l-3.8-.3-.3 3.8M24.6 13.7l-3.8.3-.3-3.8M7.4 18.3l3.8.3.3 3.8"></path>
+        <circle cx="16" cy="16" r="2.2" fill="currentColor" stroke="none"></circle>
+      </g>
+    </symbol>
+    <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></symbol>
+    <symbol id="i-function" viewBox="0 0 24 24"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"></path></symbol>
+    <symbol id="i-invocations" viewBox="0 0 24 24"><path d="M3 12h4l3-5 4 10 3-5h4"></path></symbol>
+    <symbol id="i-workers" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path><rect x="10" y="10" width="4" height="4" rx="1"></rect></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m6 3 14 9-14 9z"></path></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"></path></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></symbol>
+    <symbol id="i-login" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3"></path></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"></path></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><path d="m21 21-4.3-4.3"></path></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"></path></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"></path></symbol>
+    <symbol id="i-zap" viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9z"></path></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"></path></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"></path></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"></path></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"></path></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"></path></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path><path d="M3.3 7 12 12l8.7-5M12 22V12"></path></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="m21 15-5-5L5 21"></path></symbol>
+  </svg>
+
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Sidebar">
+      <a class="brand" href="#overview" aria-label="Rime home">
+        <span class="brand-mark"><svg class="icon brand-icon" aria-hidden="true"><use href="#i-rime"></use></svg></span>
+        <span class="brand-copy">
+          <span class="brand-word">rime</span>
+          <span class="brand-sub">serverless runtime</span>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="Sections">
+        <p class="nav-label">Control plane</p>
+        <a class="nav-link" href="#overview" data-nav="overview">
+          <svg class="icon" aria-hidden="true"><use href="#i-overview"></use></svg><span>Overview</span>
+        </a>
+        <a class="nav-link" href="#functions" data-nav="functions">
+          <svg class="icon" aria-hidden="true"><use href="#i-function"></use></svg><span>Functions</span>
+        </a>
+        <a class="nav-link" href="#invocations" data-nav="invocations">
+          <svg class="icon" aria-hidden="true"><use href="#i-invocations"></use></svg><span>Invocations</span>
+        </a>
+        <a class="nav-link" href="#workers" data-nav="workers">
+          <svg class="icon" aria-hidden="true"><use href="#i-workers"></use></svg><span>Workers</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-secondary" aria-label="Resources">
+        <p class="nav-label">Resources</p>
+        <a class="nav-link" href="/docs" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg><span>API docs</span>
+          <svg class="icon icon-end" aria-hidden="true"><use href="#i-external"></use></svg>
+        </a>
+        <a class="nav-link" href="https://github.com/pmipheta/rime-faas" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg><span>GitHub</span>
+        </a>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="controller-state">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <div>
+            <p class="controller-name">Controller online</p>
+            <p class="controller-meta">Rime <span id="sidebar-version">—</span> · <span id="sidebar-runtime">Docker + Kubernetes</span></p>
+          </div>
+        </div>
+        <p class="sidebar-quote">Warm only when needed.<br>Gone at zero.</p>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="topbar-kicker">Rime control plane</span>
+          <span class="connection" id="connection-state">
+            <span class="pulse-dot" aria-hidden="true"></span><span id="connection-label">Connecting</span>
+          </span>
+        </div>
+        <div class="topbar-right">
+          <span class="mode-chip" id="mode-chip" data-mode="loading">Connecting</span>
+          <button class="btn btn-ghost btn-auth" id="auth-button" type="button" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-login"></use></svg><span id="auth-button-label">Admin sign in</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="main-content" id="main">
+        <div class="auth-gate" id="auth-gate" hidden>
+          <div class="gate-card">
+            <span class="gate-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+            <p class="kicker">Restricted controller</p>
+            <h1>This control room is private.</h1>
+            <p class="gate-copy">Sign in with the controller's admin bearer token to view functions, invocations and workers. The token stays in this tab only.</p>
+            <button class="btn btn-primary" id="auth-gate-button" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-login"></use></svg>Admin sign in
+            </button>
+            <p class="gate-error" id="gate-error" role="alert" hidden></p>
+          </div>
+        </div>
+
+        <div id="app-content" hidden>
+          <section class="hero" id="overview" aria-labelledby="page-title">
+            <div class="hero-copy">
+              <p class="kicker"><span class="kicker-line"></span>Rime / distributed faas engine</p>
+              <h1 id="page-title">Every function,<br> <span class="accent-text">in the cold and the warm.</span></h1>
+              <p class="hero-lead">Run Python handlers or container images as functions. Rime keeps them warm while traffic arrives, lets them vanish at zero, and holds durable jobs through worker failures.</p>
+              <div class="hero-tags" aria-label="Platform capabilities">
+                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg>Scale-to-zero</span>
+                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>Jobs up to 24h</span>
+                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-database"></use></svg>Persistent state</span>
+                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-workers"></use></svg>GPU-aware</span>
+              </div>
+            </div>
+            <aside class="hero-facts" aria-label="Runtime facts">
+              <div class="fact-row"><span>runtimes</span><strong>docker · kubernetes</strong></div>
+              <div class="fact-row"><span>function sources</span><strong>python · oci image</strong></div>
+              <div class="fact-row"><span>idle policy</span><strong>scale to zero</strong></div>
+              <div class="fact-row"><span>job delivery</span><strong>lease-fenced</strong></div>
+              <div class="fact-status"><span class="pulse-dot"></span><span id="hero-system-state">controller connected</span></div>
+            </aside>
+          </section>
+
+          <div class="access-strip" id="access-strip" data-mode="loading" role="status">
+            <span class="access-strip-icon" id="access-strip-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+            <p><strong id="access-title">Connecting to controller</strong><span id="access-text">Reading system state…</span></p>
+          </div>
+
+          <section class="stats" aria-label="Overview statistics">
+            <article class="stat-card">
+              <p class="stat-label">Functions</p>
+              <p class="stat-value" id="stat-functions">—</p>
+              <p class="stat-foot" id="stat-functions-foot">registered</p>
+            </article>
+            <article class="stat-card">
+              <p class="stat-label">Queue depth</p>
+              <p class="stat-value" id="stat-queued">—</p>
+              <p class="stat-foot" id="stat-queued-foot">waiting for a worker</p>
+            </article>
+            <article class="stat-card">
+              <p class="stat-label">Running</p>
+              <p class="stat-value" id="stat-running">—</p>
+              <p class="stat-foot" id="stat-running-foot">leased right now</p>
+            </article>
+            <article class="stat-card">
+              <p class="stat-label">Warm replicas</p>
+              <p class="stat-value" id="stat-replicas">—</p>
+              <p class="stat-foot" id="stat-replicas-foot">across online workers</p>
+            </article>
+            <article class="stat-card stat-card--cold">
+              <p class="stat-label">Cold starts</p>
+              <p class="stat-value" id="stat-cold">—</p>
+              <p class="stat-foot" id="stat-cold-foot">warm starts —</p>
+            </article>
+            <article class="stat-card stat-card--latency">
+              <p class="stat-label">p95 latency</p>
+              <p class="stat-value" id="stat-p95">—</p>
+              <p class="stat-foot" id="stat-p95-foot">finished invocations</p>
+            </article>
+          </section>
+
+          <section class="content-section" id="functions" aria-labelledby="functions-title">
+            <div class="section-head">
+              <div>
+                <p class="kicker">Catalog</p>
+                <h2 id="functions-title">Functions <span class="count-badge" id="function-count">0</span></h2>
+                <p class="section-sub">Immutable versions. Change the code, keep the history.</p>
+              </div>
+              <label class="search-field" for="function-search">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <input id="function-search" type="search" placeholder="Filter functions" aria-label="Filter functions" autocomplete="off">
+              </label>
+            </div>
+
+            <div class="function-layout">
+              <div class="function-grid" id="functions-grid"></div>
+
+              <aside class="composer-card" id="invoke-card" aria-labelledby="composer-title">
+                <div class="composer-head">
+                  <span class="composer-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span>
+                  <div>
+                    <p class="kicker">Try the engine</p>
+                    <h3 id="composer-title">Invoke a function</h3>
+                  </div>
+                </div>
+                <form id="invoke-form" novalidate>
+                  <label class="field-label" for="invoke-function">Function</label>
+                  <div class="select-wrap">
+                    <select id="invoke-function" name="function"></select>
+                    <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                  <div class="mode-row">
+                    <span class="field-label">Mode</span>
+                    <div class="segmented" role="radiogroup" aria-label="Invocation mode">
+                      <label><input type="radio" name="invoke-mode" id="invoke-mode-sync" value="sync" checked><span>Sync</span></label>
+                      <label><input type="radio" name="invoke-mode" id="invoke-mode-async" value="async"><span>Async</span></label>
+                    </div>
+                  </div>
+                  <div class="field-head">
+                    <label class="field-label" for="invoke-event">Event</label>
+                    <span class="field-hint">JSON payload</span>
+                  </div>
+                  <textarea id="invoke-event" name="event" spellcheck="false" autocomplete="off" rows="7">{"name": "world"}</textarea>
+                  <p class="field-error" id="invoke-error" role="alert" hidden></p>
+                  <button class="btn btn-primary btn-block" id="invoke-submit" type="submit">
+                    <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>
+                    <span id="invoke-button-label">Invoke function</span>
+                  </button>
+                  <p class="composer-hint" id="composer-hint">Sync waits briefly for a result. Async returns a durable invocation immediately.</p>
+                </form>
+                <div class="invoke-result" id="invoke-result" role="status" aria-live="polite" hidden>
+                  <div class="invoke-result-head">
+                    <span class="status-chip" id="invoke-result-status"></span>
+                    <button class="text-button" id="invoke-result-open" type="button">Open invocation <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></button>
+                  </div>
+                  <p class="invoke-result-id" id="invoke-result-id"></p>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <section class="content-section" id="invocations" aria-labelledby="invocations-title">
+            <div class="section-head">
+              <div>
+                <p class="kicker">Ledger</p>
+                <h2 id="invocations-title">Invocations</h2>
+                <p class="section-sub">Durable, lease-fenced jobs. Every attempt leaves a trail.</p>
+              </div>
+              <div class="section-badges">
+                <span class="success-badge" id="success-rate">No completed runs yet</span>
+              </div>
+            </div>
+            <div class="toolbar">
+              <label class="search-field" for="invocation-search">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <input id="invocation-search" type="search" placeholder="Filter by function or invocation id" aria-label="Filter invocations by function or invocation id" autocomplete="off">
+              </label>
+              <label class="select-field" for="invocation-status">
+                <span class="sr-only">Filter by status</span>
+                <select id="invocation-status">
+                  <option value="">All statuses</option>
+                  <option value="queued">Queued</option>
+                  <option value="running">Running</option>
+                  <option value="succeeded">Succeeded</option>
+                  <option value="failed">Failed</option>
+                  <option value="timed_out">Timed out</option>
+                </select>
+                <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="invocations-table">
+                <caption class="sr-only">Recent function invocations</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Status</th>
+                    <th scope="col">Function</th>
+                    <th scope="col">Invocation</th>
+                    <th scope="col">Duration</th>
+                    <th scope="col">Start</th>
+                    <th scope="col">Attempt</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="invocations-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="content-section" id="workers" aria-labelledby="workers-title">
+            <div class="section-head">
+              <div>
+                <p class="kicker">Fleet</p>
+                <h2 id="workers-title">Workers</h2>
+                <p class="section-sub">Stateless agents holding your warm pools. Stop sending work and the containers melt.</p>
+              </div>
+              <span class="section-meta" id="workers-summary"></span>
+            </div>
+            <div class="workers-grid" id="workers-grid"></div>
+          </section>
+
+          <footer class="footer">
+            <p>Rime <span id="footer-version">—</span><span class="footer-dot">·</span>Built for the cold start.</p>
+            <p class="footer-links"><a href="/docs" target="_blank" rel="noopener noreferrer">API docs</a><a href="/openapi.json" target="_blank" rel="noopener noreferrer">OpenAPI</a><a href="https://github.com/pmipheta/rime-faas" target="_blank" rel="noopener noreferrer">Source</a></p>
+          </footer>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <dialog class="modal-dialog" id="auth-dialog" aria-labelledby="auth-title">
+    <form class="modal-card" id="auth-form" method="dialog" novalidate>
+      <div class="modal-head">
+        <span class="modal-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+        <div>
+          <p class="kicker">Admin access</p>
+          <h2 id="auth-title">Sign in to the control room</h2>
+        </div>
+        <button class="icon-button" id="auth-cancel" type="button" aria-label="Close sign-in dialog"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </div>
+      <p class="modal-copy" id="auth-dialog-note">Enter the admin bearer token. It stays in this tab only and is never written to the page source.</p>
+      <label class="field-label" for="auth-token-input">Admin token</label>
+      <input class="text-input" id="auth-token-input" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste token" required>
+      <p class="field-error" id="auth-error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="auth-dismiss" type="button">Cancel</button>
+        <button class="btn btn-primary" id="auth-submit" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-login"></use></svg><span>Sign in</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="drawer-dialog" id="detail-dialog" aria-labelledby="detail-title">
+    <div class="drawer">
+      <header class="drawer-head">
+        <div class="drawer-title">
+          <p class="kicker">Invocation ledger</p>
+          <div class="drawer-title-row">
+            <h2 id="detail-title">Invocation</h2>
+            <span class="status-chip" id="detail-status-chip"></span>
+          </div>
+          <p class="drawer-id-line"><code id="detail-id">—</code><button class="icon-button icon-button-small" id="detail-copy" type="button" aria-label="Copy invocation id"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></button></p>
+        </div>
+        <button class="icon-button" id="detail-close" type="button" aria-label="Close invocation details"><svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg></button>
+      </header>
+
+      <div class="drawer-body">
+        <div class="restricted-card" id="detail-restricted" hidden>
+          <span class="restricted-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+          <h3 id="detail-restricted-title">Details are restricted</h3>
+          <p id="detail-restricted-text">This invocation belongs to a non-public function.</p>
+          <button class="btn btn-primary" id="detail-restricted-action" type="button">Admin sign in</button>
+        </div>
+
+        <div id="detail-content" hidden>
+          <div class="detail-meta" id="detail-meta"></div>
+
+          <section class="detail-block" aria-labelledby="payload-label">
+            <h3 id="payload-label">Event payload</h3>
+            <pre class="code-block" id="detail-payload"></pre>
+          </section>
+
+          <section class="detail-block" id="detail-result-block" hidden aria-labelledby="result-label">
+            <h3 id="result-label">Result</h3>
+            <pre class="code-block" id="detail-result"></pre>
+          </section>
+
+          <section class="detail-block detail-error-block" id="detail-error-block" hidden aria-labelledby="error-label">
+            <h3 id="error-label">Error</h3>
+            <pre class="code-block code-block--error" id="detail-error"></pre>
+          </section>
+
+          <section class="detail-block" aria-labelledby="logs-label">
+            <div class="detail-block-head">
+              <h3 id="logs-label">Logs</h3>
+              <span class="stream-state" id="detail-logs-status">Waiting</span>
+            </div>
+            <pre class="log-view" id="detail-logs" tabindex="0" aria-label="Invocation logs"></pre>
+            <p class="stream-note" id="detail-stream-note">Live log stream. Lines stay with this invocation.</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+    <span class="toast-dot" aria-hidden="true"></span><span id="toast-text"></span>
+  </div>
+
+  <noscript>
+    <div class="noscript">Rime's dashboard needs JavaScript. The API is still available at <a href="/docs">/docs</a>.</div>
+  </noscript>
+</body>
+</html>

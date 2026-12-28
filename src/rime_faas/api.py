@@ -7,10 +7,18 @@ import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from rime_faas import __version__
@@ -273,6 +281,12 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
         service = RimeService(database, resolved)
         application.state.db = database
         application.state.service = service
+        if resolved.seed_demo:
+            from rime_faas.seed import seed_demo_functions
+
+            seeded = await seed_demo_functions(service, resolved.demo_state_domain)
+            if seeded:
+                LOG.info("seeded demo functions: %s", ", ".join(seeded))
         reaper_task: asyncio.Task[None] | None = None
         if start_reaper and resolved.reaper_interval_seconds > 0:
             reaper_task = asyncio.create_task(
@@ -567,5 +581,13 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
             run_ms=payload.run_ms,
         )
         return {"id": row["id"], "status": row["status"]}
+
+    ui_dir = Path(__file__).resolve().parent / "ui"
+    if ui_dir.is_dir():
+        application.mount("/ui", StaticFiles(directory=ui_dir, html=True), name="ui")
+
+    @application.get("/", include_in_schema=False)
+    async def root() -> RedirectResponse:
+        return RedirectResponse(url="/ui/", status_code=307)
 
     return application

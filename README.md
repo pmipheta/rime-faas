@@ -39,17 +39,18 @@ On an admin-enabled controller (for example your local `rime up` stack), signing
 
 ```mermaid
 flowchart LR
-    U["Dashboard / CLI / API clients"] --> C["Rime controller<br/>FastAPI · SQLite WAL ledger"]
-    A["Admin token"] --> C
-    C -->|"lease jobs · heartbeat · logs · complete"| W1["Worker A<br/>warm pool + idle reaper"]
-    C -->|"same protocol"| W2["Worker B"]
+    U["Dashboard / CLI / HTTP callers / cron"] -->|"deploy · invoke"| C["Rime controller<br/>FastAPI · SQLite WAL ledger"]
+    C -->|"result · logs · status"| U
+    W1["Worker A<br/>warm pool + idle reaper"] -->|"lease · heartbeat · logs · complete"| C
+    C -->|"lease grant · job spec"| W1
+    W2["Worker B / another machine"] -->|"same HTTP protocol"| C
     W1 -->|"Docker SDK"| F1["Python runtime / OCI containers"]
     W2 -->|"Kubernetes API"| F2["Function Pods + PVCs"]
-    C --> UI["Static dashboard /ui/"]
+    C --> UI["Dashboard /ui/ · API docs /docs"]
     C --> M["Prometheus /metrics"]
 ```
 
-The controller is the only writer to the ledger. Workers have no shared memory with it and can run on more than one machine. Function containers never see the worker token. Full design: [docs/architecture.md](docs/architecture.md) and the [design specification](docs/superpowers/specs/2026-12-28-rime-faas-design.md).
+The controller is the only writer to the ledger. Workers pull work over HTTP, have no shared memory with it, and can run on more than one machine. Function containers never see the worker token. Start with the [60-second architecture walkthrough](docs/architecture.md#the-60-second-version), the [full architecture document](docs/architecture.md), and the [interview guide](docs/interview-guide.md); the original [design specification](docs/superpowers/specs/2026-12-28-rime-faas-design.md) is under docs/superpowers.
 
 ## Quickstart (one command)
 
@@ -307,7 +308,7 @@ src/rime_faas/
   ui/               static dashboard + self-hosted fonts
 runtime/ .. docker/ .. deploy/k8s/{base,local} .. docker-compose*.yml
 examples/ .. scripts/{benchmark,chaos_worker_loss}.py .. tests/{unit,integration}
-docs/              architecture, security, Kubernetes, benchmarks, evidence, design docs
+docs/              architecture, interview guide, security, Kubernetes, benchmarks, evidence, design docs
 ```
 
 [examples/hello](examples/hello/handler.py) is the one-command Python quickstart handler; [examples/image-function](examples/image-function) shows the OCI contract. The full design and build plans are under [docs/superpowers](docs/superpowers), including the [easy-mode design](docs/superpowers/specs/2026-12-28-rime-easy-mode-design.md).

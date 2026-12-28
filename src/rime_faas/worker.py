@@ -248,6 +248,14 @@ class Worker:
             await self.runtime.cleanup_worker(self.worker_id)
         except Exception:
             LOG.warning("worker startup cleanup failed", exc_info=True)
+        LOG.info(
+            "worker %s registered with runtime=%s slots=%s gpu=%s state_domain=%s",
+            self.worker_id,
+            self.runtime_name,
+            self.max_slots,
+            self.gpu_count,
+            self.state_domain,
+        )
         self._started = True
         if start_loops:
             self._stop_event.clear()
@@ -279,18 +287,16 @@ class Worker:
             await self._sleep_or_stop(self.heartbeat_seconds)
 
     async def _poll_loop(self) -> None:
-        idle_delay = self.poll_interval
-        max_idle_delay = max(self.poll_interval, 1.0)
         while not self._stop_event.is_set():
             try:
                 if len(self._tasks) < self.max_slots:
                     spawned = await self.lease_and_spawn()
                     if spawned:
-                        idle_delay = self.poll_interval
                         await asyncio.sleep(0)
                         continue
-                    await self._sleep_or_stop(idle_delay)
-                    idle_delay = min(idle_delay * 1.6, max_idle_delay)
+                    # Keep idle scheduling latency bounded by poll_interval. The
+                    # controller disables access logs for these internal calls.
+                    await self._sleep_or_stop(self.poll_interval)
                 else:
                     await self._sleep_or_stop(min(self.poll_interval, 0.1))
             except asyncio.CancelledError:

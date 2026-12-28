@@ -183,7 +183,7 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **272 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI and demo seeding.
+- **273 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, demo seeding and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed counter (count 1 → 2), logs and idle scale-to-zero.

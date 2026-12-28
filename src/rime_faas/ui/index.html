@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Rime — a distributed, scale-to-zero FaaS engine for Python functions and containers.">
-  <meta name="theme-color" content="#070d18">
+  <meta name="theme-color" content="#06090e">
   <title>Rime — Serverless control room</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="preload" href="fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -102,7 +102,7 @@
     <div class="workspace">
       <header class="topbar">
         <div class="topbar-left">
-          <span class="topbar-kicker">Rime control plane</span>
+          <span class="topbar-kicker">Rime / console</span>
           <span class="connection" id="connection-state">
             <span class="pulse-dot" aria-hidden="true"></span><span id="connection-label">Connecting</span>
           </span>
@@ -130,25 +130,23 @@
         </div>
 
         <div id="app-content" hidden>
-          <section class="hero" id="overview" aria-labelledby="page-title">
-            <div class="hero-copy">
-              <p class="kicker"><span class="kicker-line"></span>Rime / distributed faas engine</p>
-              <h1 id="page-title">Every function,<br> <span class="accent-text">in the cold and the warm.</span></h1>
-              <p class="hero-lead">Run Python handlers or container images as functions. Rime keeps them warm while traffic arrives, lets them vanish at zero, and holds durable jobs through worker failures.</p>
-              <div class="hero-tags" aria-label="Platform capabilities">
-                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg>Scale-to-zero</span>
-                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>Jobs up to 24h</span>
-                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-database"></use></svg>Persistent state</span>
-                <span class="tag"><svg class="icon" aria-hidden="true"><use href="#i-workers"></use></svg>GPU-aware</span>
-              </div>
+          <section class="page-head" id="overview" aria-labelledby="page-title">
+            <div class="page-head-copy">
+              <p class="kicker">Operations / overview</p>
+              <h1 id="page-title">Control room</h1>
+              <p class="page-head-lead">Functions, leases and workers at a glance. Everything here is live.</p>
             </div>
-            <aside class="hero-facts" aria-label="Runtime facts">
-              <div class="fact-row"><span>runtimes</span><strong>docker · kubernetes</strong></div>
-              <div class="fact-row"><span>function sources</span><strong>python · oci image</strong></div>
-              <div class="fact-row"><span>idle policy</span><strong>scale to zero</strong></div>
-              <div class="fact-row"><span>job delivery</span><strong>lease-fenced</strong></div>
-              <div class="fact-status"><span class="pulse-dot"></span><span id="hero-system-state">controller connected</span></div>
-            </aside>
+            <div class="page-head-side">
+              <div class="platform-facts" aria-label="Platform capabilities">
+                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-cube"></use></svg>Docker + Kubernetes</span>
+                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-function"></use></svg>Python + OCI</span>
+                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-zap"></use></svg>Scale-to-zero</span>
+                <span class="fact-chip"><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg>Jobs up to 24h</span>
+              </div>
+              <a class="btn btn-primary btn-jump" href="#invoke-card">
+                <svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>Invoke a function</span>
+              </a>
+            </div>
           </section>
 
           <div class="access-strip" id="access-strip" data-mode="loading" role="status">
@@ -157,33 +155,33 @@
           </div>
 
           <section class="stats" aria-label="Overview statistics">
-            <article class="stat-card">
-              <p class="stat-label">Functions</p>
+            <article class="stat-card stat-card--functions">
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>Functions</p>
               <p class="stat-value" id="stat-functions">—</p>
               <p class="stat-foot" id="stat-functions-foot">registered</p>
             </article>
-            <article class="stat-card">
-              <p class="stat-label">Queue depth</p>
+            <article class="stat-card stat-card--queued">
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>Queue depth</p>
               <p class="stat-value" id="stat-queued">—</p>
               <p class="stat-foot" id="stat-queued-foot">waiting for a worker</p>
             </article>
-            <article class="stat-card">
-              <p class="stat-label">Running</p>
+            <article class="stat-card stat-card--running">
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>Running</p>
               <p class="stat-value" id="stat-running">—</p>
               <p class="stat-foot" id="stat-running-foot">leased right now</p>
             </article>
-            <article class="stat-card">
-              <p class="stat-label">Warm replicas</p>
+            <article class="stat-card stat-card--replicas">
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>Warm replicas</p>
               <p class="stat-value" id="stat-replicas">—</p>
               <p class="stat-foot" id="stat-replicas-foot">across online workers</p>
             </article>
             <article class="stat-card stat-card--cold">
-              <p class="stat-label">Cold starts</p>
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>Cold starts</p>
               <p class="stat-value" id="stat-cold">—</p>
               <p class="stat-foot" id="stat-cold-foot">warm starts —</p>
             </article>
             <article class="stat-card stat-card--latency">
-              <p class="stat-label">p95 latency</p>
+              <p class="stat-label"><span class="metric-mark" aria-hidden="true"></span>p95 latency</p>
               <p class="stat-value" id="stat-p95">—</p>
               <p class="stat-foot" id="stat-p95-foot">finished invocations</p>
             </article>
@@ -209,7 +207,7 @@
                 <div class="composer-head">
                   <span class="composer-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span>
                   <div>
-                    <p class="kicker">Try the engine</p>
+                    <p class="kicker">Run console</p>
                     <h3 id="composer-title">Invoke a function</h3>
                   </div>
                 </div>
@@ -257,6 +255,7 @@
                 <p class="section-sub">Durable, lease-fenced jobs. Every attempt leaves a trail.</p>
               </div>
               <div class="section-badges">
+                <span class="refresh-chip" title="Overview data refreshes every two seconds"><span class="pulse-dot" aria-hidden="true"></span>Live · 2s</span>
                 <span class="success-badge" id="success-rate">No completed runs yet</span>
               </div>
             </div>
@@ -278,7 +277,7 @@
                 <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
               </label>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Invocation ledger, scroll horizontally to see every column">
               <table class="data-table" id="invocations-table">
                 <caption class="sr-only">Recent function invocations</caption>
                 <thead>

@@ -49,3 +49,17 @@ async def test_ui_assets_do_not_contain_tokens(tmp_path):
         assert (assets / "fonts" / "IBMPlex-OFL.txt").is_file()
         assert (assets / "fonts" / "JetBrainsMono-Regular.woff2").is_file()
         assert (assets / "fonts" / "IBMPlexSans-Regular.woff2").is_file()
+
+
+async def test_control_room_uses_dense_operations_overview(tmp_path):
+    async with running_app(tmp_path) as (client, app):
+        html = (await client.get("/ui/")).text
+        assert 'class="page-head"' in html
+        assert 'class="hero"' not in html
+        assert "Operations / overview" in html
+        assert "Live · 2s" in html
+        assert 'aria-label="Invocation ledger, scroll horizontally to see every column"' in html
+
+        css = (await client.get("/ui/styles.css")).text
+        assert "--signal:" in css
+        assert "prefers-reduced-motion" in css

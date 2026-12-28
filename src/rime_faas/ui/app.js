@@ -376,8 +376,6 @@
     if (stripUse) {
       stripUse.setAttribute("href", "#" + (ACCESS_ICONS[mode] || "i-lock"));
     }
-    setText("hero-system-state", state.auth.read ? "controller connected" : "awaiting sign-in");
-
     byId("app-content").hidden = !state.auth.read;
     var gate = byId("auth-gate");
     gate.hidden = state.auth.read;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
@@ -9,10 +10,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from rime_faas import __version__
+from rime_faas.auth import tokens_match
 from rime_faas.db import Database
 from rime_faas.errors import (
     ConflictError,
     InvalidError,
+    LeaseLostError,
     NotFoundError,
     PayloadTooLargeError,
 )
@@ -691,3 +695,465 @@ class RimeService:
             if active is not None and active["n"] > 0:
                 raise ConflictError("function has queued or running invocations")
             await tx.execute("DELETE FROM functions WHERE id = ?", (function_row["id"],))
+
+    async def append_logs(
+        self,
+        invocation_id: str,
+        lease_token: str,
+        entries: list[dict[str, Any]],
+        *,
+        replace: bool = False,
+        now: float | None = None,
+    ) -> int:
+        if not isinstance(entries, list) or len(entries) > 10_000:
+            raise InvalidError("entries must be a list of at most 10000 log objects")
+        if not isinstance(replace, bool):
+            raise InvalidError("replace must be a boolean")
+        clean: list[tuple[float, str, str]] = []
+        for item in entries:
+            if not isinstance(item, dict):
+                raise InvalidError("each log entry must be an object")
+            ts = item.get("ts")
+            stream = item.get("stream")
+            line = item.get("line")
+            if (
+                isinstance(ts, bool)
+                or not isinstance(ts, (int, float))
+                or not math.isfinite(float(ts))
+            ):
+                raise InvalidError("log entry ts must be a finite number")
+            if stream not in ("stdout", "stderr"):
+                raise InvalidError("log entry stream must be 'stdout' or 'stderr'")
+            if not isinstance(line, str):
+                raise InvalidError("log entry line must be a string")
+            clean.append((float(ts), stream, line))
+        timestamp = self._now() if now is None else now
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT id, status, lease_token FROM invocations WHERE id = ?",
+                (invocation_id,),
+            )
+            if row is None:
+                raise NotFoundError(f"invocation {invocation_id!r} not found")
+            if (
+                row["status"] != "running"
+                or not isinstance(lease_token, str)
+                or not tokens_match(lease_token, row["lease_token"] or "")
+            ):
+                raise LeaseLostError()
+            if replace:
+                await tx.execute(
+                    "DELETE FROM invocation_logs WHERE invocation_id = ?", (invocation_id,)
+                )
+            stats = await tx.fetchone(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(line AS BLOB))), 0) AS bytes "
+                "FROM invocation_logs WHERE invocation_id = ?",
+                (invocation_id,),
+            )
+            used_lines = int(stats["n"]) if stats is not None else 0
+            used_bytes = int(stats["bytes"]) if stats is not None else 0
+            inserted = 0
+            truncated = False
+            for ts, stream, line in clean:
+                size = len(line.encode("utf-8"))
+                if (
+                    used_lines >= self.settings.max_log_lines
+                    or used_bytes + size > self.settings.max_log_bytes
+                ):
+                    truncated = True
+                    break
+                await tx.execute(
+                    "INSERT INTO invocation_logs(invocation_id, ts, stream, line) "
+                    "VALUES (?, ?, ?, ?)",
+                    (invocation_id, ts, stream, line),
+                )
+                inserted += 1
+                used_lines += 1
+                used_bytes += size
+            if truncated:
+                last = await tx.fetchone(
+                    "SELECT stream, line FROM invocation_logs WHERE invocation_id = ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (invocation_id,),
+                )
+                if last is None or last["stream"] != "system" or last["line"] != "[logs truncated]":
+                    await tx.execute(
+                        "INSERT INTO invocation_logs(invocation_id, ts, stream, line) "
+                        "VALUES (?, ?, 'system', '[logs truncated]')",
+                        (invocation_id, timestamp),
+                    )
+            return inserted
+
+    async def get_logs(self, invocation_id: str, after_id: int = 0) -> list[dict[str, Any]]:
+        if isinstance(after_id, bool) or not isinstance(after_id, int) or after_id < 0:
+            raise InvalidError("after_id must be a non-negative integer")
+        exists = await self.db.fetchone("SELECT id FROM invocations WHERE id = ?", (invocation_id,))
+        if exists is None:
+            raise NotFoundError(f"invocation {invocation_id!r} not found")
+        return await self.db.fetchall(
+            "SELECT id, ts, stream, line FROM invocation_logs "
+            "WHERE invocation_id = ? AND id > ? ORDER BY id ASC",
+            (invocation_id, after_id),
+        )
+
+    async def complete_invocation(
+        self,
+        invocation_id: str,
+        lease_token: str,
+        *,
+        status: str,
+        result: Any = None,
+        error: str | None = None,
+        cold_start: bool | None = None,
+        startup_ms: float | None = None,
+        run_ms: float | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        if status not in TERMINAL_STATUSES:
+            raise InvalidError("status must be succeeded, failed or timed_out")
+        if status == "succeeded":
+            if error not in (None, ""):
+                raise InvalidError("succeeded invocations must not include an error")
+            error_value: str | None = None
+            try:
+                result_json: str | None = json.dumps(
+                    result, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+                )
+            except (TypeError, ValueError) as exc:
+                raise InvalidError("result must be JSON-serializable") from exc
+        else:
+            if not isinstance(error, str) or not error:
+                raise InvalidError("failed and timed_out invocations require an error message")
+            error_value = error
+            result_json = None
+        if cold_start is not None and not isinstance(cold_start, bool):
+            raise InvalidError("cold_start must be a boolean or null")
+
+        def validate_metric(name: str, value: float | None) -> float | None:
+            if value is None:
+                return None
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) < 0
+            ):
+                raise InvalidError(f"{name} must be a non-negative finite number or null")
+            return float(value)
+
+        startup = validate_metric("startup_ms", startup_ms)
+        run = validate_metric("run_ms", run_ms)
+        timestamp = self._now() if now is None else now
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone("SELECT * FROM invocations WHERE id = ?", (invocation_id,))
+            if row is None:
+                raise NotFoundError(f"invocation {invocation_id!r} not found")
+            if (
+                row["status"] != "running"
+                or not isinstance(lease_token, str)
+                or not tokens_match(lease_token, row["lease_token"] or "")
+            ):
+                raise LeaseLostError()
+            started_at = row["started_at"] if row["started_at"] is not None else timestamp
+            queue_ms = round(max(0.0, (started_at - row["queued_at"]) * 1000.0), 3)
+            await tx.execute(
+                "UPDATE invocations SET status = ?, result_json = ?, error = ?, "
+                "finished_at = ?, cold_start = ?, queue_ms = ?, startup_ms = ?, run_ms = ?, "
+                "lease_token = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?",
+                (
+                    status,
+                    result_json,
+                    error_value,
+                    timestamp,
+                    None if cold_start is None else int(cold_start),
+                    queue_ms,
+                    startup,
+                    run,
+                    timestamp,
+                    invocation_id,
+                ),
+            )
+            completed = await tx.fetchone(_INVOCATION_SELECT + " WHERE i.id = ?", (invocation_id,))
+            assert completed is not None
+            return completed
+
+    async def get_workers(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        timestamp = self._now() if now is None else now
+        rows = await self.db.fetchall("SELECT * FROM workers ORDER BY id ASC")
+        workers: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                labels = json.loads(row["labels_json"])
+            except (TypeError, ValueError):
+                labels = {}
+            try:
+                instances = json.loads(row["instances_json"])
+            except (TypeError, ValueError):
+                instances = []
+            if not isinstance(labels, dict):
+                labels = {}
+            if not isinstance(instances, list):
+                instances = []
+            online = timestamp - row["last_heartbeat_at"] <= self.settings.offline_after_seconds
+            workers.append(
+                {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "runtime": row["runtime"],
+                    "version": row["version"],
+                    "max_slots": row["max_slots"],
+                    "gpu_count": row["gpu_count"],
+                    "state_domain": row["state_domain"],
+                    "labels": labels,
+                    "instances": instances,
+                    "online": online,
+                    "registered_at": iso_utc(row["registered_at"]),
+                    "last_heartbeat_at": iso_utc(row["last_heartbeat_at"]),
+                }
+            )
+        return workers
+
+    async def get_overview(self, *, now: float | None = None) -> dict[str, Any]:
+        timestamp = self._now() if now is None else now
+        functions = await self.list_functions()
+        workers = await self.get_workers(now=timestamp)
+        online_workers = [worker for worker in workers if worker["online"]]
+        status_rows = await self.db.fetchall(
+            "SELECT status, COUNT(*) AS n FROM invocations GROUP BY status"
+        )
+        status_counts: dict[str, int] = {status: 0 for status in INVOCATION_STATUSES}
+        for row in status_rows:
+            if row["status"] in status_counts:
+                status_counts[row["status"]] = row["n"]
+        function_status_rows = await self.db.fetchall(
+            "SELECT i.function_id AS function_id, i.status AS status, COUNT(*) AS n "
+            "FROM invocations i GROUP BY i.function_id, i.status"
+        )
+        function_rows = await self.db.fetchall("SELECT id, name FROM functions")
+        function_names = {row["id"]: row["name"] for row in function_rows}
+        function_counts: dict[str, dict[str, int]] = {}
+        for row in function_status_rows:
+            name = function_names.get(row["function_id"])
+            if name is None:
+                continue
+            function_counts.setdefault(name, {})[row["status"]] = row["n"]
+        replica_counts: dict[tuple[str, int], int] = {}
+        for worker in online_workers:
+            for instance in worker["instances"]:
+                if not isinstance(instance, dict):
+                    continue
+                function_name = instance.get("function")
+                version = _normalized_version(instance.get("version"))
+                if isinstance(function_name, str) and version is not None:
+                    key = (function_name, version)
+                    replica_counts[key] = replica_counts.get(key, 0) + 1
+        for function in functions:
+            name = function["name"]
+            version = function["current_version"]["version"]
+            counts = function_counts.get(name, {})
+            function["replicas"] = replica_counts.get((name, version), 0)
+            function["running"] = counts.get("running", 0)
+            function["queued"] = counts.get("queued", 0)
+        cold_metrics = await self.db.fetchone(
+            "SELECT COALESCE(SUM(CASE WHEN cold_start = 1 THEN 1 ELSE 0 END), 0) AS cold, "
+            "COALESCE(SUM(CASE WHEN cold_start = 0 THEN 1 ELSE 0 END), 0) AS warm "
+            "FROM invocations"
+        )
+        duration_rows = await self.db.fetchall(
+            "SELECT queued_at, finished_at FROM invocations WHERE finished_at IS NOT NULL"
+        )
+        durations = [
+            max(0.0, (row["finished_at"] - row["queued_at"]) * 1000.0) for row in duration_rows
+        ]
+        terminal = status_counts["succeeded"] + status_counts["failed"] + status_counts["timed_out"]
+        total_invocations = sum(status_counts.values())
+        warm_replicas = sum(len(worker["instances"]) for worker in online_workers)
+        stats = {
+            "functions": len(functions),
+            "queued": status_counts["queued"],
+            "running": status_counts["running"],
+            "succeeded": status_counts["succeeded"],
+            "failed": status_counts["failed"],
+            "timed_out": status_counts["timed_out"],
+            "total_invocations": total_invocations,
+            "success_rate": round(status_counts["succeeded"] / terminal, 4) if terminal else 0.0,
+            "cold_starts": int(cold_metrics["cold"]),
+            "warm_starts": int(cold_metrics["warm"]),
+            "p50_ms": _percentile_nearest_rank(durations, 50),
+            "p95_ms": _percentile_nearest_rank(durations, 95),
+            "warm_replicas": warm_replicas,
+            "online_workers": len(online_workers),
+            "total_workers": len(workers),
+        }
+        recent = await self.db.fetchall(
+            _INVOCATION_SELECT + " ORDER BY i.queued_at DESC, i.id DESC LIMIT 50"
+        )
+        return {
+            "functions": functions,
+            "workers": workers,
+            "stats": stats,
+            "invocations": recent,
+        }
+
+    async def metrics_text(self, *, now: float | None = None) -> str:
+        timestamp = self._now() if now is None else now
+        functions = await self.list_functions()
+        workers = await self.get_workers(now=timestamp)
+        online_workers = [worker for worker in workers if worker["online"]]
+        status_rows = await self.db.fetchall(
+            "SELECT f.name AS function_name, i.status AS status, COUNT(*) AS n "
+            "FROM invocations i JOIN functions f ON f.id = i.function_id "
+            "GROUP BY f.name, i.status"
+        )
+        status_counts = {
+            (row["function_name"], row["status"]): int(row["n"]) for row in status_rows
+        }
+        lifecycle_rows = await self.db.fetchall(
+            "SELECT f.name AS function_name, "
+            "COALESCE(SUM(CASE WHEN i.cold_start = 1 THEN 1 ELSE 0 END), 0) AS cold, "
+            "COALESCE(SUM(CASE WHEN i.cold_start = 0 THEN 1 ELSE 0 END), 0) AS warm "
+            "FROM invocations i JOIN functions f ON f.id = i.function_id "
+            "GROUP BY f.name"
+        )
+        lifecycle = {
+            row["function_name"]: (int(row["cold"]), int(row["warm"])) for row in lifecycle_rows
+        }
+        duration_rows = await self.db.fetchall(
+            "SELECT f.name AS function_name, "
+            "COALESCE(SUM(i.finished_at - i.queued_at), 0) AS seconds, "
+            "COUNT(*) AS n FROM invocations i JOIN functions f ON f.id = i.function_id "
+            "WHERE i.finished_at IS NOT NULL GROUP BY f.name"
+        )
+        durations = {
+            row["function_name"]: (float(row["seconds"]), int(row["n"])) for row in duration_rows
+        }
+        warm_counts: dict[str, int] = {}
+        for worker in online_workers:
+            for instance in worker["instances"]:
+                if isinstance(instance, dict) and isinstance(instance.get("function"), str):
+                    name = instance["function"]
+                    warm_counts[name] = warm_counts.get(name, 0) + 1
+
+        lines: list[str] = [
+            "# HELP rime_info Build information for the Rime controller.",
+            "# TYPE rime_info gauge",
+            f'rime_info{{version="{_escape_prometheus_label(__version__)}"}} 1',
+            "# HELP rime_functions Number of registered functions.",
+            "# TYPE rime_functions gauge",
+            f"rime_functions {len(functions)}",
+            "# HELP rime_workers_total Number of registered workers.",
+            "# TYPE rime_workers_total gauge",
+            f"rime_workers_total {len(workers)}",
+            "# HELP rime_workers_online Number of workers with a recent heartbeat.",
+            "# TYPE rime_workers_online gauge",
+            f"rime_workers_online {len(online_workers)}",
+        ]
+
+        def add_samples(help_text: str, name: str, samples: list[str]) -> None:
+            lines.extend([f"# HELP {name} {help_text}", f"# TYPE {name} gauge", *samples])
+
+        escape = _escape_prometheus_label
+        add_samples(
+            "Warm function container instances reported by online workers.",
+            "rime_warm_instances",
+            [
+                f'rime_warm_instances{{function="{escape(fn["name"])}"}} '
+                f"{warm_counts.get(fn['name'], 0)}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Queued invocations per function.",
+            "rime_queue_depth",
+            [
+                f'rime_queue_depth{{function="{escape(fn["name"])}"}} '
+                f"{status_counts.get((fn['name'], 'queued'), 0)}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Running invocations per function.",
+            "rime_running_invocations",
+            [
+                f'rime_running_invocations{{function="{escape(fn["name"])}"}} '
+                f"{status_counts.get((fn['name'], 'running'), 0)}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Invocations by function and terminal/live status.",
+            "rime_invocation_status_total",
+            [
+                f'rime_invocation_status_total{{function="{escape(fn["name"])}",'
+                f'status="{status}"}} {status_counts.get((fn["name"], status), 0)}'
+                for fn in functions
+                for status in INVOCATION_STATUSES
+            ],
+        )
+        add_samples(
+            "Cold starts per function.",
+            "rime_cold_starts_total",
+            [
+                f'rime_cold_starts_total{{function="{escape(fn["name"])}"}} '
+                f"{lifecycle.get(fn['name'], (0, 0))[0]}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Warm starts per function.",
+            "rime_warm_starts_total",
+            [
+                f'rime_warm_starts_total{{function="{escape(fn["name"])}"}} '
+                f"{lifecycle.get(fn['name'], (0, 0))[1]}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Total finished invocation duration in seconds per function.",
+            "rime_invocation_duration_seconds_sum",
+            [
+                f'rime_invocation_duration_seconds_sum{{function="{escape(fn["name"])}"}} '
+                f"{_prom_number(durations.get(fn['name'], (0.0, 0))[0])}"
+                for fn in functions
+            ],
+        )
+        add_samples(
+            "Finished invocations contributing to duration per function.",
+            "rime_invocation_duration_seconds_count",
+            [
+                f'rime_invocation_duration_seconds_count{{function="{escape(fn["name"])}"}} '
+                f"{durations.get(fn['name'], (0.0, 0))[1]}"
+                for fn in functions
+            ],
+        )
+        return "\n".join(lines) + "\n"
+
+
+def _percentile_nearest_rank(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, math.ceil(percentile / 100.0 * len(ordered)))
+    return round(float(ordered[rank - 1]), 3)
+
+
+def _escape_prometheus_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _prom_number(value: float | int) -> str:
+    if isinstance(value, int):
+        return str(value)
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{float(value):.6f}".rstrip("0").rstrip(".")
+
+
+def _normalized_version(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None

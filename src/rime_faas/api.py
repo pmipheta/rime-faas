@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from rime_faas import __version__
@@ -58,6 +58,36 @@ class LeaseRequest(BaseModel):
 
     worker_id: str
     max_jobs: int = 4
+
+
+class LogEntryModel(BaseModel):
+    ts: float
+    stream: Literal["stdout", "stderr"]
+    line: str
+
+
+class InvocationLogsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lease_token: str
+    entries: list[LogEntryModel] = Field(default_factory=list)
+    replace: bool = False
+
+
+class CompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lease_token: str
+    status: Literal["succeeded", "failed", "timed_out"]
+    result: Any = None
+    error: str | None = None
+    cold_start: bool | None = None
+    startup_ms: float | None = None
+    run_ms: float | None = None
+
+
+def _sse_event(name: str, data: dict[str, Any]) -> str:
+    return f"event: {name}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
 def _settings(request: Request) -> Settings:
@@ -414,6 +444,64 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
         row = await _authorize_invocation(request, invocation_id)
         return invocation_detail(row)
 
+    @application.get("/v1/invocations/{invocation_id}/logs")
+    async def get_invocation_logs(invocation_id: str, request: Request) -> dict[str, Any]:
+        await _authorize_invocation(request, invocation_id)
+        return {"items": await _service(request).get_logs(invocation_id)}
+
+    @application.get("/v1/invocations/{invocation_id}/stream")
+    async def stream_invocation(invocation_id: str, request: Request):
+        await _authorize_invocation(request, invocation_id)
+        service = _service(request)
+
+        async def event_stream() -> AsyncIterator[str]:
+            last_log_id = 0
+            last_status: str | None = None
+            while True:
+                row = await service.get_invocation(invocation_id)
+                if row is None:
+                    return
+                if row["status"] != last_status:
+                    last_status = row["status"]
+                    yield _sse_event("status", invocation_summary(row))
+                for entry in await service.get_logs(invocation_id, after_id=last_log_id):
+                    last_log_id = max(last_log_id, entry["id"])
+                    yield _sse_event("log", entry)
+                if row["status"] in TERMINAL_STATUSES:
+                    for entry in await service.get_logs(invocation_id, after_id=last_log_id):
+                        last_log_id = max(last_log_id, entry["id"])
+                        yield _sse_event("log", entry)
+                    yield _sse_event("done", invocation_summary(row))
+                    return
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(0.05)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @application.get("/v1/workers")
+    async def list_workers(request: Request) -> dict[str, Any]:
+        _require_read(request)
+        return {"items": await _service(request).get_workers()}
+
+    @application.get("/v1/overview")
+    async def overview(request: Request) -> dict[str, Any]:
+        _require_read(request)
+        result = await _service(request).get_overview()
+        result["invocations"] = [invocation_summary(row) for row in result["invocations"]]
+        result["generated_at"] = iso_utc(time.time())
+        return result
+
+    @application.get("/metrics")
+    async def metrics(request: Request):
+        _require_read(request)
+        text = await _service(request).metrics_text()
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4; charset=utf-8")
+
     @application.post("/v1/internal/workers/register")
     async def register_worker(payload: WorkerRegisterRequest, request: Request) -> dict[str, Any]:
         _require_worker(request)
@@ -449,5 +537,35 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
         _require_worker(request)
         jobs = await _service(request).lease_jobs(payload.worker_id, payload.max_jobs)
         return {"jobs": jobs}
+
+    @application.post("/v1/internal/invocations/{invocation_id}/logs")
+    async def append_invocation_logs(
+        invocation_id: str, payload: InvocationLogsRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_worker(request)
+        count = await _service(request).append_logs(
+            invocation_id,
+            payload.lease_token,
+            [entry.model_dump() for entry in payload.entries],
+            replace=payload.replace,
+        )
+        return {"lines": count}
+
+    @application.post("/v1/internal/invocations/{invocation_id}/complete")
+    async def complete_invocation(
+        invocation_id: str, payload: CompletionRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_worker(request)
+        row = await _service(request).complete_invocation(
+            invocation_id,
+            payload.lease_token,
+            status=payload.status,
+            result=payload.result,
+            error=payload.error,
+            cold_start=payload.cold_start,
+            startup_ms=payload.startup_ms,
+            run_ms=payload.run_ms,
+        )
+        return {"id": row["id"], "status": row["status"]}
 
     return application

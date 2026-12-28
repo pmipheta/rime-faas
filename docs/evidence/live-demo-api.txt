@@ -1,38 +1,55 @@
 LIVE PUBLIC DEMO CHECK
-2026-12-28T09:05:33Z
+2026-12-28T09:40:32Z
 
-GET /v1/system -> 200 {'name': 'Rime', 'version': '0.1.0', 'admin_enabled': False, 'public_read': True, 'public_invoke_per_minute': 12, 'sync_wait_seconds': 5.0, 'max_timeout_seconds': 86400.0, 'max_payload_bytes': 1000000}
-GET /v1/functions -> 200 ['cron-next', 'markdown', 'short-links']
-GET /v1/overview -> 200 functions=3 workers=1 queued=0 running=0
+GET /v1/system -> 200 {"name": "Rime", "version": "0.1.0", "admin_enabled": false, "public_read": true, "public_invoke_per_minute": 12, "sync_wait_seconds": 5.0, "max_timeout_seconds": 86400.0, "max_payload_bytes": 1000000}
+GET /v1/functions -> 200 ["cron-next", "markdown", "short-links", "site-health"]
+GET /v1/overview -> 200 functions=4 workers=1 queued=0 running=0
+
+AUTOMATIC site-health INVOCATION (created by the seeded */5 schedule; no manual site-health call was made)
+  id: inv_49b0cfcbbe201ded108d4309
+  status: succeeded cold_start=True attempts=1 error=None
+  queued_at: 2026-12-28T09:40:02.772Z  started_at: 2026-12-28T09:40:02.830Z  finished_at: 2026-12-28T09:40:09.717Z
+  result: {"checked_at": "2026-12-28T09:40:09Z", "all_ok": true, "healthy": 3, "total": 3, "targets": [{"url": "https://rime.srv1971066.hstgr.cloud/", "ok": true, "status": 307, "latency_ms": 529.2, "tls_days_left": 89.6, "error": null}, {"url": "https://infra.srv1971066.hstgr.cloud/", "ok": true, "status": 200, "latency_ms": 57.2, "tls_days_left": 74.3, "error": null}, {"url": "https://shorten.srv1971066.hstgr.cloud/", "ok": true, "status": 200, "latency_ms": 60.2, "tls_days_left": 73.4, "error": null}], "request_id": "inv_49b0cfcbbe201ded108d4309"}
+  logs: ["site-health: 3/3 targets healthy at 2026-12-28T09:40:09Z", "https://rime.srv1971066.hstgr.cloud/ status=307 latency_ms=529.2 tls_days_left=89.6 error=None", "https://infra.srv1971066.hstgr.cloud/ status=200 latency_ms=57.2 tls_days_left=74.3 error=None", "https://shorten.srv1971066.hstgr.cloud/ status=200 latency_ms=60.2 tls_days_left=73.4 error=None"]
+
+site-health auto invocation queued_at: 2026-12-28T09:40:02.772Z (UTC); see docs/evidence/scheduled-site-health.txt for the pre-fire baseline proof.
 
 PUBLIC cron-next INVOCATION
-  id: inv_567453c0ca15488bdc0621da
+  id: inv_11a4f75a04786ae2d2c242d0
   status: succeeded cold_start=True attempts=1 error=None
-  result: {"expression": "0 9 * * MON-FRI", "normalized": "0 9 * * 1,2,3,4,5", "timezone": "UTC", "from": "2026-01-01T00:01:00Z", "runs": [{"utc": "2026-01-01T09:00:00Z", "weekday": "Thu"}, {"utc": "2026-01-02T09:00:00Z", "weekday": "Fri"}, {"utc": "2026-01-05T09:00:00Z", "weekday": "Mon"}], "request_id": "inv_567453c0ca15488bdc0621da"}
+  queued_at: 2026-12-28T09:40:31.130Z  started_at: 2026-12-28T09:40:31.333Z  finished_at: 2026-12-28T09:40:35.736Z
+  result: {"expression": "0 9 * * MON-FRI", "normalized": "0 9 * * 1,2,3,4,5", "timezone": "UTC", "from": "2026-01-01T00:01:00Z", "runs": [{"utc": "2026-01-01T09:00:00Z", "weekday": "Thu"}, {"utc": "2026-01-02T09:00:00Z", "weekday": "Fri"}, {"utc": "2026-01-05T09:00:00Z", "weekday": "Mon"}], "request_id": "inv_11a4f75a04786ae2d2c242d0"}
   logs: ["cron '0 9 * * MON-FRI' -> 0 9 * * 1,2,3,4,5", "next run (UTC): 2026-01-01T09:00:00Z", "next run (UTC): 2026-01-02T09:00:00Z", "next run (UTC): 2026-01-05T09:00:00Z"]
 
 PUBLIC markdown INVOCATION
-  id: inv_f1cfbd3043ac76c98ec0231b
+  id: inv_2aaf3ce3184cea3bc83d45e5
   status: succeeded cold_start=True attempts=1 error=None
-  result: {"html": "<h1>Final UX check</h1>\n<p><strong>Useful</strong> functions.</p>", "stats": {"characters": 39, "words": 5, "lines": 3}, "request_id": "inv_f1cfbd3043ac76c98ec0231b"}
-  logs: ["rendered 39 characters, 5 words"]
+  queued_at: 2026-12-28T09:40:36.593Z  started_at: 2026-12-28T09:40:36.798Z  finished_at: 2026-12-28T09:40:40.844Z
+  result: {"html": "<h1>Rime live check</h1>\n<p>A <strong>useful</strong> function with a scheduled sibling.</p>", "stats": {"characters": 66, "words": 10, "lines": 3}, "request_id": "inv_2aaf3ce3184cea3bc83d45e5"}
+  logs: ["rendered 66 characters, 10 words"]
 
 PUBLIC short-links CREATE INVOCATION
-  id: inv_f2d1fbfe2fec217335634975
+  id: inv_9a48172535ca977e3dee5cde
   status: succeeded cold_start=True attempts=1 error=None
-  result: {"action": "create", "code": "live-check", "url": "https://example.com/rime-live-check", "created": true, "links": 1, "request_id": "inv_f2d1fbfe2fec217335634975"}
-  logs: ["created link live-check -> https://example.com/rime-live-check"]
+  queued_at: 2026-12-28T09:40:41.484Z  started_at: 2026-12-28T09:40:41.619Z  finished_at: 2026-12-28T09:40:46.479Z
+  result: {"action": "create", "code": "sched-094043", "url": "https://rime.srv1971066.hstgr.cloud/ui/", "created": true, "links": 2, "request_id": "inv_9a48172535ca977e3dee5cde"}
+  logs: ["created link sched-094043 -> https://rime.srv1971066.hstgr.cloud/ui/"]
 
-PUBLIC short-links RESOLVE INVOCATION (after idle scale-to-zero)
-  id: inv_e51522e200c7e08fb8f8b8ac
+short-links replicas before resolve: 0
+PUBLIC short-links RESOLVE INVOCATION (after the container idled away)
+  id: inv_d43cbd72dac0ce2a87d873f7
   status: succeeded cold_start=True attempts=1 error=None
-  result: {"action": "resolve", "code": "live-check", "url": "https://example.com/rime-live-check", "found": true, "request_id": "inv_e51522e200c7e08fb8f8b8ac"}
-  logs: ["resolved live-check -> https://example.com/rime-live-check"]
+  queued_at: 2026-12-28T09:41:08.438Z  started_at: 2026-12-28T09:41:08.620Z  finished_at: 2026-12-28T09:41:12.520Z
+  result: {"action": "resolve", "code": "sched-094043", "url": "https://rime.srv1971066.hstgr.cloud/ui/", "found": true, "request_id": "inv_d43cbd72dac0ce2a87d873f7"}
+  logs: ["resolved sched-094043 -> https://rime.srv1971066.hstgr.cloud/ui/"]
 
-BOUNDARY CHECKS
-anonymous invalid PUT /v1/functions/demo -> 403 {'detail': 'Admin actions are disabled on this deployment', 'code': 'admin_disabled'}
-anonymous malformed internal register -> 401 {'detail': 'Worker authentication required', 'code': 'unauthorized'}
-anonymous lease request -> 401 {'detail': 'Worker authentication required', 'code': 'unauthorized'}
+anonymous invalid PUT /v1/functions/demo -> 403 {"detail": "Admin actions are disabled on this deployment", "code": "admin_disabled"}
+anonymous POST /v1/schedules -> 403 {"detail": "Admin actions are disabled on this deployment", "code": "admin_disabled"}
+anonymous GET /v1/schedules -> 403 {"detail": "Admin actions are disabled on this deployment", "code": "admin_disabled"}
+anonymous malformed internal register -> 401 {"detail": "Worker authentication required", "code": "unauthorized"}
+anonymous lease request -> 401 {"detail": "Worker authentication required", "code": "unauthorized"}
 GET /metrics -> 200 # HELP rime_info Build information for the Rime controller.
 
+The scheduler-created site-health invocation uses the same public ledger, logs and detail views as manual invocations.
+No manual site-health invocation was needed for this evidence run.
 The placeholder functions hello, counter and slow-job are absent from the public catalog.

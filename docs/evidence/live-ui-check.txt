@@ -4,7 +4,12 @@ https://rime.srv1971066.hstgr.cloud/ui/
 title: Rime — Serverless control room
 h1: Control room
 mode: READ-ONLY DEMO
-functions: cron-next, markdown, short-links
+functions: cron-next, markdown, short-links, site-health
+function cards on page: 4
+  - cron-next: Explain a five-field cron expression and list its next runs in UTC.
+  - markdown: Convert Markdown to clean HTML with bold, code, lists, quotes, links and fenced blocks.
+  - short-links: Create, resolve and list short codes backed by a durable /state link registry.
+  - site-health: Runs every five minutes. Check uptime, response time and TLS certificate days left for my public project sites.
 page header: True  top bar elements: 0  old hero elements: 0
 status cluster in page header: True  title accent: True
 theme: colorScheme=light  background=rgb(246, 250, 249)
@@ -12,13 +17,13 @@ console errors: none
 horizontal overflow: 0 px
 
 LIVE INVOCATION
-function: markdown  invocation: inv_f1cfbd3043ac76c98ec0231b  status: Succeeded
+function: markdown  invocation: inv_0594a2e89c7ff3ec37323603  status: Succeeded
 drawer logs: rendered 39 characters, 5 words
 
 VIEWPORT AUDIT (live deployment)
 width  overflow  axes  console_errors  touch_targets_below_44
-1440  0  0  0  23
-1180  0  0  0  23
+1440  0  0  0  26
+1180  0  0  0  26
 768  0  0  0  0
 390  0  0  0  0
 320  0  0  0  0
@@ -26,7 +31,7 @@ width  overflow  axes  console_errors  touch_targets_below_44
 844  0  0  0  0
 
 INTERACTION FLOW CHECKS
-live function filter, markdown invocation, ledger search/filter: passed (invocation inv_c865167fdf7dd54ffbad4381; log observed: True)
+live function filter, markdown invocation, ledger search/filter: passed (invocation inv_98c5924bd8bdedfca2107980; log observed: True)
 skip link is first Tab target: True
 local public to admin and back: PUBLIC READ-ONLY -> ADMIN MODE -> PUBLIC READ-ONLY; wrong token message shown; modal axe violations: 0
 locked gate: This control room is private.; sign-in -> admin -> sign-out; gate axe violations: 0
@@ -34,3 +39,4 @@ mobile run-console jump: visible after function choice = True; no overflow = 0 p
 reduced motion animation durations: 1e-06s
 
 Screenshots refreshed from this deployment: docs/images/control-room.png, live-logs.png, invocation-ledger.png, control-room-mobile.png
+Additional screenshot from the automatic site-health run: docs/images/site-health-run.png

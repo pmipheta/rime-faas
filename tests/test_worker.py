@@ -440,11 +440,19 @@ async def test_worker_background_loops_complete_and_scale_to_zero(tmp_path):
             assert detail["cold_start"] is True
             workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]
             assert len(workers) == 1
-            assert len(workers[0]["instances"]) == 1
+            # A heartbeat may still carry the snapshot from before this short
+            # invocation allocated its instance. Wait for a post-success
+            # heartbeat instead of assuming one already landed.
+            instances = workers[0]["instances"]
+            deadline = time.monotonic() + 3
+            while not instances and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+                workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]
+                instances = workers[0]["instances"] if workers else []
+            assert len(instances) == 1
 
             clock.now = 1002.0
             deadline = time.monotonic() + 3
-            instances = workers[0]["instances"]
             while instances and time.monotonic() < deadline:
                 await asyncio.sleep(0.02)
                 workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]

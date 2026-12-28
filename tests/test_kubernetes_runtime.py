@@ -393,6 +393,20 @@ async def test_logs_since_parses_filters_and_passes_since_seconds() -> None:
     assert call["tail_lines"] == 5000
 
 
+async def test_logs_since_propagates_missing_pod_errors() -> None:
+    api = FakeCoreApi(statuses=[("Running", True, "10.0.0.5")])
+    runtime = make_runtime(api)
+    instance = await runtime.create_instance(make_spec(), "worker-a")
+
+    def missing(**kwargs):
+        raise ApiException(status=404, reason="NotFound")
+
+    api.read_namespaced_pod_log = missing
+    with pytest.raises(ApiException) as error:
+        await instance.logs_since(0.0)
+    assert error.value.status == 404
+
+
 def test_parse_kubernetes_logs_handles_old_lines_and_continuations() -> None:
     t1 = 1_767_225_601.0
     text = ts(t1) + " first\nsecond\n" + ts(t1 + 10) + " later\n"

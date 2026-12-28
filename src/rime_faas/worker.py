@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -145,6 +146,7 @@ class Worker:
         self._owns_invoke = invoke_client is None
         self._invoke = invoke_client or httpx.AsyncClient(timeout=None)
         self._instances: list[WarmInstance] = []
+        self._cleanup_pending: list[RuntimeInstance] = []
         self._pool_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._finishing: set[str] = set()
@@ -315,6 +317,7 @@ class Worker:
                 return
             try:
                 await self.reap_idle_once()
+                await self.retry_cleanup_once()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -394,8 +397,47 @@ class Worker:
         async with self._pool_lock:
             if entry in self._instances:
                 self._instances.remove(entry)
-        with suppress(Exception):
-            await entry.runtime_instance.stop()
+        await self._stop_instance(entry.runtime_instance, "discarded instance")
+
+    def _queue_cleanup(self, runtime_instance: RuntimeInstance) -> None:
+        if not any(
+            item.instance_id == runtime_instance.instance_id for item in self._cleanup_pending
+        ):
+            self._cleanup_pending.append(runtime_instance)
+
+    async def _stop_instance(self, runtime_instance: RuntimeInstance, reason: str) -> bool:
+        try:
+            await runtime_instance.stop()
+        except asyncio.CancelledError:
+            self._queue_cleanup(runtime_instance)
+            raise
+        except Exception as exc:
+            LOG.warning(
+                "failed to stop %s %s: %s; cleanup will be retried",
+                reason,
+                runtime_instance.instance_id,
+                exc,
+            )
+            self._queue_cleanup(runtime_instance)
+            return False
+        return True
+
+    async def retry_cleanup_once(self) -> int:
+        pending = list(self._cleanup_pending)
+        self._cleanup_pending.clear()
+        cleaned = 0
+        for runtime_instance in pending:
+            try:
+                await runtime_instance.stop()
+            except asyncio.CancelledError:
+                self._queue_cleanup(runtime_instance)
+                raise
+            except Exception as exc:
+                LOG.warning("cleanup retry failed for %s: %s", runtime_instance.instance_id, exc)
+                self._queue_cleanup(runtime_instance)
+            else:
+                cleaned += 1
+        return cleaned
 
     async def reap_idle_once(self) -> int:
         now = self._clock()
@@ -406,8 +448,7 @@ class Worker:
                     self._instances.remove(entry)
                     to_stop.append(entry)
         for entry in to_stop:
-            with suppress(Exception):
-                await entry.runtime_instance.stop()
+            await self._stop_instance(entry.runtime_instance, "idle instance")
         return len(to_stop)
 
     @staticmethod
@@ -446,15 +487,16 @@ class Worker:
         invocation_id: str,
         lease_token: str,
         since: float,
+        progress: dict[str, int],
     ) -> None:
-        sent = 0
         while True:
             try:
                 entries = await instance.runtime_instance.logs_since(since)
+                sent = progress["sent"]
                 if len(entries) > sent:
                     fresh = [entry.as_dict() for entry in entries[sent:]]
-                    sent = len(entries)
                     await self._post_logs(invocation_id, lease_token, fresh, replace=False)
+                    progress["sent"] = len(entries)
             except asyncio.CancelledError:
                 raise
             except WorkerControlError as exc:
@@ -465,16 +507,21 @@ class Worker:
                 return
             await asyncio.sleep(self.log_poll_interval)
 
-    async def _replace_logs(
-        self, instance: WarmInstance, invocation_id: str, lease_token: str, since: float
+    async def _upload_missing_logs(
+        self,
+        instance: WarmInstance,
+        invocation_id: str,
+        lease_token: str,
+        since: float,
+        progress: dict[str, int],
     ) -> None:
         entries = await instance.runtime_instance.logs_since(since)
-        await self._post_logs(
-            invocation_id,
-            lease_token,
-            [entry.as_dict() for entry in entries],
-            replace=True,
-        )
+        sent = progress["sent"]
+        if len(entries) <= sent:
+            return
+        fresh = [entry.as_dict() for entry in entries[sent:]]
+        await self._post_logs(invocation_id, lease_token, fresh, replace=False)
+        progress["sent"] = len(entries)
 
     @staticmethod
     def _response_error(response: httpx.Response) -> str:
@@ -589,16 +636,32 @@ class Worker:
         status = "failed"
         run_started: float | None = None
         log_task: asyncio.Task[Any] | None = None
+        log_progress = {"sent": 0}
+        remaining = job.get("remaining_seconds")
+        if (
+            isinstance(remaining, (int, float))
+            and not isinstance(remaining, bool)
+            and math.isfinite(float(remaining))
+        ):
+            timeout_budget = max(0.0, float(remaining))
+        else:
+            timeout_budget = spec.timeout_seconds
         try:
             try:
-                async with asyncio.timeout(spec.timeout_seconds):
+                async with asyncio.timeout(timeout_budget):
                     acquire_started = time.monotonic()
                     instance, cold_start = await self._acquire_instance(spec, invocation_id)
                     if cold_start:
                         startup_ms = round((time.monotonic() - acquire_started) * 1000.0, 3)
                     run_started = time.monotonic()
                     log_task = asyncio.create_task(
-                        self._stream_logs(instance, invocation_id, lease_token, started_at),
+                        self._stream_logs(
+                            instance,
+                            invocation_id,
+                            lease_token,
+                            started_at,
+                            log_progress,
+                        ),
                         name=f"rime-logs-{invocation_id}",
                     )
                     result = await self._call_function(instance, payload, context)
@@ -606,7 +669,7 @@ class Worker:
                     status = "succeeded"
             except TimeoutError:
                 status = "timed_out"
-                error = f"invocation timed out after {spec.timeout_seconds:g}s"
+                error = f"invocation timed out after {timeout_budget:g}s"
                 if run_started is not None:
                     run_ms = round((time.monotonic() - run_started) * 1000.0, 3)
             except FunctionCallError as exc:
@@ -630,7 +693,13 @@ class Worker:
             try:
                 if instance is not None:
                     try:
-                        await self._replace_logs(instance, invocation_id, lease_token, started_at)
+                        await self._upload_missing_logs(
+                            instance,
+                            invocation_id,
+                            lease_token,
+                            started_at,
+                            log_progress,
+                        )
                     except Exception as exc:
                         LOG.warning("final log upload failed for %s: %s", invocation_id, exc)
                 outcome = await self._complete_invocation(
@@ -644,7 +713,10 @@ class Worker:
                     run_ms=run_ms,
                 )
                 if outcome == "ok" and status == "succeeded" and instance is not None:
-                    await self._release_instance(instance)
+                    if spec.gpu > 0:
+                        await self._discard_instance(instance)
+                    else:
+                        await self._release_instance(instance)
                 elif instance is not None:
                     await self._discard_instance(instance)
             finally:
@@ -673,8 +745,9 @@ class Worker:
             remaining = list(self._instances)
             self._instances.clear()
         for entry in remaining:
-            with suppress(Exception):
-                await entry.runtime_instance.stop()
+            await self._stop_instance(entry.runtime_instance, "shutdown instance")
+        with suppress(Exception):
+            await self.retry_cleanup_once()
         with suppress(Exception):
             await self._control.post(
                 f"/v1/internal/workers/{self.worker_id}/deregister", timeout=5.0

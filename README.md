@@ -21,11 +21,11 @@ The public demo is **read-only with the admin API disabled**. Anyone can browse 
 
 - **Python handlers or OCI images.** Submit a single `handler.py` or reference an image that implements a tiny HTTP contract.
 - **Immutable function versions.** Every deploy creates a new version; invocations keep the version that ran them.
-- **Durable long-running jobs.** Asynchronous invocations survive a client disconnect and can run far beyond a 15-minute limit; timeouts are configurable up to 24 hours.
-- **Scale-to-zero warm pools.** Workers reuse containers for sequential work and reap them after `idle_ttl_seconds`; zero replicas is the normal idle state.
-- **Lease-fenced distributed workers.** Pull-model workers claim jobs with tokens, heartbeat independently, and a stale worker cannot overwrite a result after losing its lease. Lost work is retried.
+- **Durable long-running jobs.** Asynchronous invocations survive a client disconnect and can run far beyond a 15-minute limit; timeouts are configurable up to 24 hours and are one total budget across retries.
+- **Scale-to-zero warm pools.** Workers reuse containers for sequential CPU work and reap them after `idle_ttl_seconds`; zero replicas is the normal idle state.
+- **Lease-fenced distributed workers.** Pull-model workers claim jobs with tokens, heartbeat independently, and cannot overwrite a result after losing a lease. Deadlines are enforced across retries, heartbeats and late log/completion calls, so expired work cannot be extended back to life. Lost work is retried while budget remains.
 - **Persistent state.** Optional `/state` volumes hold data across container removal; functions declare a storage domain so work only goes to workers with the matching volume.
-- **GPU-aware scheduling.** GPU requirements gate both lease eligibility and runtime device/resource requests.
+- **GPU-aware scheduling.** GPU capacity is summed across concurrent invocations on a worker and gates both lease eligibility and runtime device/resource requests. GPU-requesting instances are removed after each run rather than held warm.
 - **Live logs and result history.** Each invocation streams stdout/stderr and keeps payload, result/error, timing, retries and cold/warm status.
 - **Two real runtimes.** Docker for a laptop or single VPS; Kubernetes for in-cluster function Pods. Same control plane, workers and API.
 - **Operable by default.** Prometheus metrics, OpenAPI docs, a CLI, health checks, a responsive control-room dashboard and deliberate auth modes.
@@ -144,9 +144,10 @@ The worker creates function Pods and optional stateful PVCs in the `rime` namesp
 ## Reliability semantics and honest limits
 
 - **Delivery is at-least-once** when a lease expires. Retried attempts reuse the invocation id; side-effecting handlers should dedupe with `context.request_id` or `context.idempotency_key`.
-- **Lease tokens fence stale workers.** Heartbeats extend ownership; expiry, grace periods, maximum attempts and worker deregistration are handled by the controller + reaper.
-- **Warm reuse is per worker.** A cold start after scale-to-zero is visible as `cold_start=true` and measured in `startup_ms`.
-- **Logs are capped** at 2,000 lines / 256 KiB per invocation with a truncation line. If a worker dies before its final upload, the last tail can be missing.
+- **Lease tokens and deadlines both fence stale workers.** The timeout is one wall-clock budget: retries receive only the remaining seconds, overdue runs time out even while a lease is still valid, and late log/completion calls mark the invocation `timed_out` and return `409 lease_lost`. Heartbeats never extend an expired lease or pass `deadline_at`.
+- **Warm reuse is per worker for CPU versions.** A cold start after scale-to-zero is visible as `cold_start=true` and measured in `startup_ms`. GPU-requesting versions lose their instance after every invocation so device capacity is not held idle; they cold start on the next run.
+- **Logs are append-only and capped** at 2,000 lines / 256 KiB per invocation with a truncation line. The final flush appends only missing lines, never replaces stored rows, so live SSE/CLI readers keep stable ids. Failed log reads preserve already uploaded logs; if a worker dies before its final upload, the last tail can be missing.
+- **Failed instance cleanup is retried in-process.** Worker stop failures for containers and Pods remain queued for the reaper loop. If a worker process disappears permanently, stale instances from its old id still need the next worker-start cleanup or manual removal.
 - **Single controller.** SQLite WAL is durable for this deployment; controller HA is not implemented. Workers scale horizontally.
 - **Not a hostile multi-tenant sandbox.** The Docker socket / pod-create permission is powerful; treat publishers as trusted. The public demo disables admin and serves only audited demo functions. See [docs/security.md](docs/security.md).
 - **Images tags are mutable.** Use digest references for reproducibility; UI marks tag-pinned vs digest-pinned images.
@@ -182,7 +183,7 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **257 unit tests** cover validation, ledger transactions, publishing, idempotency, leases/fencing/retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI and demo seeding.
+- **272 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI and demo seeding.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed counter (count 1 → 2), logs and idle scale-to-zero.

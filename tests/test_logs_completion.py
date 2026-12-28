@@ -29,9 +29,11 @@ def make_service(db, tmp_path, clock, **overrides):
     return RimeService(db, build_settings(tmp_path, **env), clock=clock)
 
 
-async def setup_leased(db, tmp_path, clock, *, name="hello", **overrides):
+async def setup_leased(db, tmp_path, clock, *, name="hello", function_overrides=None, **overrides):
     service = make_service(db, tmp_path, clock, **overrides)
-    await service.publish_function(name, PublishFunctionRequest(runtime="python", code=CODE))
+    function = {"runtime": "python", "code": CODE}
+    function.update(function_overrides or {})
+    await service.publish_function(name, PublishFunctionRequest(**function))
     await service.register_worker(
         "worker-a",
         name="worker-a",
@@ -182,6 +184,52 @@ async def test_completion_rejects_non_json_result_and_late_completion(db, tmp_pa
         invocation["id"], second["lease_token"], status="succeeded", result={"ok": True}
     )
     assert done["attempts"] == 2
+
+
+async def test_completion_after_deadline_marks_timed_out_even_with_valid_lease(db, tmp_path):
+    clock = Clock()
+    service, invocation, job = await setup_leased(
+        db, tmp_path, clock, function_overrides={"timeout_seconds": 2}
+    )
+    assert job["remaining_seconds"] == pytest.approx(2.0)
+
+    clock.now = 1002.1
+    with pytest.raises(LeaseLostError) as error:
+        await service.complete_invocation(
+            invocation["id"], job["lease_token"], status="succeeded", result={"late": True}
+        )
+    assert error.value.status_code == 409
+    assert error.value.code == "lease_lost"
+    row = await service.get_invocation(invocation["id"])
+    assert row["status"] == "timed_out"
+    assert row["finished_at"] == 1002.1
+    assert row["error"] == "invocation timed out"
+    assert row["result_json"] is None
+    assert row["worker_id"] is None
+    assert row["lease_token"] is None
+    assert row["lease_expires_at"] is None
+
+
+async def test_logs_after_deadline_mark_timed_out_and_are_rejected(db, tmp_path):
+    clock = Clock()
+    service, invocation, job = await setup_leased(
+        db, tmp_path, clock, function_overrides={"timeout_seconds": 2}
+    )
+    token = job["lease_token"]
+    assert (
+        await service.append_logs(invocation["id"], token, [entry(1001.0, "before deadline")]) == 1
+    )
+
+    clock.now = 1002.1
+    with pytest.raises(LeaseLostError):
+        await service.append_logs(invocation["id"], token, [entry(1002.0, "too late")])
+    row = await service.get_invocation(invocation["id"])
+    assert row["status"] == "timed_out"
+    assert row["finished_at"] == 1002.1
+    logs = await service.get_logs(invocation["id"])
+    assert [item["line"] for item in logs if item["stream"] == "stdout"] == ["before deadline"]
+    assert logs[-1]["stream"] == "system"
+    assert "timed out" in logs[-1]["line"]
 
 
 async def test_logs_append_read_ownership_and_invalid_entries(db, tmp_path):

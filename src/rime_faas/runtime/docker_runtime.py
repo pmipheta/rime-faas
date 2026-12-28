@@ -306,20 +306,15 @@ class DockerRuntime:
 
     def _read_logs_sync(self, container_id: str, since: float) -> list[LogEntry]:
         since_param = None if since <= 0 else int(math.floor(since))
-        try:
-            data = self.client.api.logs(
-                container_id,
-                stdout=True,
-                stderr=True,
-                stream=False,
-                timestamps=True,
-                tail="all",
-                since=since_param,
-            )
-        except NotFound:
-            return []
-        except Exception:
-            return []
+        data = self.client.api.logs(
+            container_id,
+            stdout=True,
+            stderr=True,
+            stream=False,
+            timestamps=True,
+            tail="all",
+            since=since_param,
+        )
         if data is None:
             return []
         if isinstance(data, str):
@@ -354,8 +349,6 @@ class DockerRuntime:
             container = self.client.containers.get(container_id)
             container.remove(force=True)
         except NotFound:
-            return
-        except Exception:
             return
 
     async def create_instance(self, spec: FunctionSpec, worker_id: str) -> DockerRuntimeInstance:

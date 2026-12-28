@@ -212,6 +212,103 @@ async def test_worker_timeout_marks_timed_out_and_removes_container(tmp_path):
         assert workers[0]["instances"] == []
 
 
+async def test_worker_timeout_uses_remaining_budget_from_lease(tmp_path):
+    started = asyncio.Event()
+
+    async def responder(runtime, instance_id, body, request):
+        started.set()
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={"result": {"too_late": True}})
+
+    async with worker_env(tmp_path, responder) as (client, app, runtime, worker):
+        await publish(client, "hello", timeout_seconds=30)
+        await worker.start(start_loops=False)
+        invocation_id = await invoke_async(client, "hello")
+        leased = await app.state.service.lease_jobs("worker-a", 1)
+        assert len(leased) == 1
+        leased[0]["remaining_seconds"] = 0.15
+        task = asyncio.create_task(worker._execute_job(leased[0]))
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.wait_for(task, timeout=3)
+        detail = await get_detail(client, invocation_id)
+        assert detail["status"] == "timed_out"
+        assert "timed out" in detail["error"].lower()
+        assert runtime.stop_calls == ["inst-1"]
+
+
+async def test_worker_discards_gpu_instance_after_success(tmp_path):
+    async def responder(runtime, instance_id, body, request):
+        return httpx.Response(200, json={"result": {"instance": instance_id}})
+
+    async with worker_env(tmp_path, responder, worker_overrides={"gpu_count": 1}) as (
+        client,
+        app,
+        runtime,
+        worker,
+    ):
+        await publish(client, "hello", gpu=1, timeout_seconds=30)
+        await worker.start(start_loops=False)
+        first_id = await invoke_async(client, "hello")
+        await asyncio.gather(*(await worker.lease_and_spawn()))
+        first = await get_detail(client, first_id)
+        assert first["status"] == "succeeded"
+        assert first["cold_start"] is True
+        assert runtime.stop_calls == ["inst-1"]
+        await worker.heartbeat_once()
+        workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]
+        assert workers[0]["instances"] == []
+
+        second_id = await invoke_async(client, "hello")
+        await asyncio.gather(*(await worker.lease_and_spawn()))
+        second = await get_detail(client, second_id)
+        assert second["status"] == "succeeded"
+        assert second["cold_start"] is True
+        assert len(runtime.create_calls) == 2
+        assert runtime.stop_calls == ["inst-1", "inst-2"]
+
+
+async def test_worker_retries_failed_container_cleanup(tmp_path):
+    clock = FakeClock(1000.0)
+
+    async def responder(runtime, instance_id, body, request):
+        return httpx.Response(200, json={"result": {"ok": True}})
+
+    async with worker_env(tmp_path, responder, clock=clock) as (client, app, runtime, worker):
+        await publish(client, "hello", idle_ttl_seconds=5, timeout_seconds=30)
+        await worker.start(start_loops=False)
+        invocation_id = await invoke_async(client, "hello")
+        await asyncio.gather(*(await worker.lease_and_spawn()))
+        assert (await get_detail(client, invocation_id))["status"] == "succeeded"
+
+        runtime.fail_stop_once = 1
+        clock.now = 1005.0
+        assert await worker.reap_idle_once() == 1
+        assert runtime.stopped == set()
+        assert await worker.retry_cleanup_once() == 1
+        assert runtime.stopped == {"inst-1"}
+        assert await worker.retry_cleanup_once() == 0
+
+
+async def test_worker_keeps_logs_when_final_log_snapshot_is_empty(tmp_path):
+    async def responder(runtime, instance_id, body, request):
+        add_log(runtime, instance_id, "handler log")
+        deadline = time.monotonic() + 2
+        while not runtime.log_snapshot_served and time.monotonic() < deadline:
+            await asyncio.sleep(0.005)
+        await asyncio.sleep(0.05)
+        return httpx.Response(200, json={"result": {"ok": True}})
+
+    async with worker_env(tmp_path, responder) as (client, app, runtime, worker):
+        runtime.log_snapshot_once = True
+        await publish(client, "hello", timeout_seconds=30)
+        await worker.start(start_loops=False)
+        invocation_id = await invoke_async(client, "hello")
+        await asyncio.gather(*(await worker.lease_and_spawn()))
+        detail = await get_detail(client, invocation_id)
+        assert detail["status"] == "succeeded"
+        assert [entry["line"] for entry in await get_logs(client, invocation_id)] == ["handler log"]
+
+
 async def test_worker_idle_ttl_scales_to_zero_and_updates_heartbeat(tmp_path):
     clock = FakeClock(1000.0)
 
@@ -343,11 +440,19 @@ async def test_worker_background_loops_complete_and_scale_to_zero(tmp_path):
             assert detail["cold_start"] is True
             workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]
             assert len(workers) == 1
-            assert len(workers[0]["instances"]) == 1
+            # A heartbeat may still carry the snapshot from before this short
+            # invocation allocated its instance. Wait for a post-success
+            # heartbeat instead of assuming one already landed.
+            instances = workers[0]["instances"]
+            deadline = time.monotonic() + 3
+            while not instances and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+                workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]
+                instances = workers[0]["instances"] if workers else []
+            assert len(instances) == 1
 
             clock.now = 1002.0
             deadline = time.monotonic() + 3
-            instances = workers[0]["instances"]
             while instances and time.monotonic() < deadline:
                 await asyncio.sleep(0.02)
                 workers = (await client.get("/v1/workers", headers=ADMIN_HEADERS)).json()["items"]

@@ -16,11 +16,22 @@ class FakeInstance:
 
     async def stop(self) -> None:
         self.stop_calls += 1
+        if self.runtime.fail_stop_once > 0:
+            self.runtime.fail_stop_once -= 1
+            raise RuntimeError("simulated stop failure")
         self.runtime.stop_calls.append(self.instance_id)
         self.runtime.stopped.add(self.instance_id)
 
     async def logs_since(self, since: float) -> list[LogEntry]:
-        return [entry for entry in self.runtime.logs.get(self.instance_id, []) if entry.ts >= since]
+        entries = [
+            entry for entry in self.runtime.logs.get(self.instance_id, []) if entry.ts >= since
+        ]
+        if self.runtime.log_snapshot_once:
+            if self.runtime.log_snapshot_served:
+                return []
+            if entries:
+                self.runtime.log_snapshot_served = True
+        return entries
 
 
 class FakeRuntime:
@@ -36,6 +47,9 @@ class FakeRuntime:
         self.logs: dict[str, list[LogEntry]] = defaultdict(list)
         self.closed = False
         self.counter = 0
+        self.fail_stop_once = 0
+        self.log_snapshot_once = False
+        self.log_snapshot_served = False
 
     async def create_instance(self, spec, worker_id: str) -> FakeInstance:
         self.counter += 1

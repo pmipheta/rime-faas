@@ -84,7 +84,7 @@ The worker's Role permits only namespaced Pod creation/get/list/delete, Pod stat
 - The worker label includes a sanitized `rime.io/worker-id`; worker-scoped cleanup targets that label.
 - The controller's SQLite database lives on the `rime-data` PVC. The deployment uses `Recreate` to avoid two writers.
 - Stateful functions require a `state_domain`. The worker gets `RIME_STATE_DOMAIN` from its environment; the demo functions use `k8s`. Stateful function Pods use a ReadWriteOnce PVC named `rime-state-<function>` and run as a single instance. For multiple worker nodes, use a storage class that provides the same volume to workers with that domain or keep the relevant workers on one node.
-- GPU Pods request `nvidia.com/gpu`. The cluster must have a GPU device plugin; `RIME_K8S_GPU_RUNTIME_CLASS` can optionally set a RuntimeClass for those Pods.
+- GPU Pods request `nvidia.com/gpu`. The cluster must have a GPU device plugin; `RIME_K8S_GPU_RUNTIME_CLASS` can optionally set a RuntimeClass for those Pods. GPU-requesting Pods are removed after each successful invocation rather than kept warm. Runtime stop or Pod-delete failures are retained and retried by the worker reaper while that worker process is alive.
 
 ## Verified in this repository
 

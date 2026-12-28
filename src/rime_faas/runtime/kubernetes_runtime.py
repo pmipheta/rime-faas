@@ -423,13 +423,7 @@ class KubernetesRuntime:
         }
         if seconds is not None:
             kwargs["since_seconds"] = seconds
-        try:
-            text = await asyncio.to_thread(self._api.read_namespaced_pod_log, **kwargs)
-        except Exception as exc:
-            api_exception = self._api_exception()
-            if isinstance(exc, api_exception) and getattr(exc, "status", None) == 404:
-                return []
-            raise
+        text = await asyncio.to_thread(self._api.read_namespaced_pod_log, **kwargs)
         if text is None:
             return []
         if isinstance(text, bytes):

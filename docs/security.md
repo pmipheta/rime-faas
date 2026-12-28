@@ -28,6 +28,8 @@ The dashboard's admin sign-in validates the token through `/v1/auth`, stores it 
 - The worker has access to the host Docker socket. The container boundary is the isolation boundary, so arbitrary admin-created functions are equivalent to code execution with worker privileges. That is why the admin token is owner-only, why the public demo remains limited to audited public functions, and why `RIME_ADMIN_DISABLED=true` remains the recommended posture for untrusted showcases.
 - The VPS worker and admin tokens live only in `/home/deployer/rime-faas/.env` (mode 600) and are not in Git. The admin token is stored as the `RIME_ADMIN_TOKEN` GitHub Actions repository secret; the deploy workflow writes it to `.env` on the self-hosted runner. Rotate it by updating the secret and re-running the deploy workflow. The production Compose file sets `RIME_ADMIN_DISABLED=false` with public read enabled.
 
+For the complete table of what the admin token can and cannot do, see [admin capabilities](admin-capabilities.md).
+
 ## Container hardening
 
 - Code functions use the hardened runtime image (non-root UID 10001), read-only root filesystem, writable tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, memory/CPU limits and a pids limit. State volumes are the only writable persistent path.

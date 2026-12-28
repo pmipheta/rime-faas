@@ -66,6 +66,8 @@ Admin, worker and public are deliberate modes. Admin routes require a constant-t
 
 ## What to show live (2–3 minutes)
 
+For the exact admin capability table (what the Deploy form, dashboard and CLI can do with the admin token, and what remains CLI/API-only), see [admin capabilities](admin-capabilities.md).
+
 1. Open the hosted control room and point out the four public functions; invoke `markdown` and open the invocation drawer to show result + logs.
 2. Sign in with the owner's admin token on the hosted VPS (or on the local `rime up` stack), use the **Deploy** form to publish a small Python handler with public invoke, then invoke it from the console.
 3. Show `rime doctor`, `rime functions`, `rime schedules`, and the invocation ledger in the dashboard.

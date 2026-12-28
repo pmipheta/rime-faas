@@ -7,7 +7,7 @@
 
 ### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
 
-The hosted deployment at `rime.srv1971066.hstgr.cloud` keeps **public read and anonymous invoke for the four seeded public functions** (`cron-next`, `markdown`, `short-links`, `site-health`), and is also **admin-enabled for the project owner**: signing in with the admin token reveals the **admin-only Deploy form** (paste a Python `handler.py` or point at an OCI image, optionally make it public, and publish a new immutable version from the browser). The token is injected into the VPS `.env` from the `RIME_ADMIN_TOKEN` GitHub Actions secret; it is never stored in this repository. Visitors without a token still see public read-only mode.
+The hosted deployment at `rime.srv1971066.hstgr.cloud` keeps **public read and anonymous invoke for the four seeded public functions** (`cron-next`, `markdown`, `short-links`, `site-health`), and is also **admin-enabled for the project owner**: signing in with the admin token reveals the **admin-only Deploy form** (paste a Python `handler.py` or point at an OCI image, optionally make it public, and publish a new immutable version from the browser). The token is injected into the VPS `.env` from the `RIME_ADMIN_TOKEN` GitHub Actions secret; it is never stored in this repository. Visitors without a token still see public read-only mode. The full capability table is in [docs/admin-capabilities.md](docs/admin-capabilities.md).
 
 Admin-disabled deployments (for example with `RIME_ADMIN_DISABLED=true`) remain supported: they show a read-only demo banner, hide the sign-in control, never render the Deploy form, and reject admin routes. The seeded `site-health` function runs once daily at 00:00 UTC (07:00 Asia/Bangkok) from a durable cron schedule.
 
@@ -157,7 +157,7 @@ The controller is published on `127.0.0.1:${RIME_PORT:-16000}` (default `16000`;
 The hosted stack uses [docker-compose.prod.yml](docker-compose.prod.yml). GitHub Actions builds and pushes the images to GHCR, then a self-hosted runner on the VPS deploys `main`. It is **admin-enabled for the project owner** while keeping public metadata reads and anonymous invocation of public functions:
 
 - `RIME_ADMIN_TOKEN` is a GitHub Actions repository secret. The deploy workflow writes it into `~/rime-faas/.env` (mode 600) on the VPS; it is never committed. To rotate it, update the repository secret and re-run the deploy workflow.
-- `RIME_ADMIN_DISABLED=false` in the production Compose file. Anonymous visitors see public read-only mode; signing in with the admin token reveals Deploy, private invokes, payloads/logs and schedule management.
+- `RIME_ADMIN_DISABLED=false` in the production Compose file. Anonymous visitors see public read-only mode; signing in with the admin token reveals Deploy, private invokes, payloads/logs and schedule management. See [docs/admin-capabilities.md](docs/admin-capabilities.md) for exactly what admin unlocks and what remains CLI/API-only (delete, schedules, GPU/env vars, custom concurrency).
 - The seeded `site-health` schedule is daily at `0 0 * * *` UTC. On startup the seeder migrates the older `*/5 * * * *` seeded schedule in place while preserving whether it was enabled; custom schedules with their own payload are left alone.
 - Stateful functions deployed to the VPS must use `--state-domain vps` (the Compose worker advertises `vps`). OCI image functions must be pullable from a registry by the VPS worker (a local-only image tag from your laptop will not exist there).
 - Remote CLI:
@@ -325,7 +325,7 @@ src/rime_faas/
   ui/               static dashboard + self-hosted fonts
 runtime/ .. docker/ .. deploy/k8s/{base,local} .. docker-compose*.yml
 examples/ .. scripts/{benchmark,chaos_worker_loss}.py .. tests/{unit,integration}
-docs/              architecture, interview guide, security, Kubernetes, benchmarks, evidence, design docs
+docs/              architecture, admin capabilities, interview guide, security, Kubernetes, benchmarks, evidence, design docs
 ```
 
 [examples/hello](examples/hello/handler.py) is the one-command Python quickstart handler; [examples/image-function](examples/image-function) shows the OCI contract. The full design and build plans are under [docs/superpowers](docs/superpowers), including the [easy-mode design](docs/superpowers/specs/2026-12-28-rime-easy-mode-design.md).

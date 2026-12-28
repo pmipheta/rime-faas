@@ -1,0 +1,24 @@
+﻿killed worker chaos-a-e82b2158 while invocation inv_c3fe858a14f872412678cac0 was running
+{
+  "invocation_id": "inv_c3fe858a14f872412678cac0",
+  "function": "chaos-e82b2158",
+  "killed_worker": "chaos-a-e82b2158",
+  "surviving_worker": "chaos-b-e82b2158",
+  "status": "succeeded",
+  "attempts": 2,
+  "cold_start": true,
+  "startup_ms": 3930.664,
+  "run_ms": 7005.062,
+  "total_ms": 20700.905,
+  "result": {
+    "attempt": 2,
+    "request_id": "inv_c3fe858a14f872412678cac0"
+  },
+  "error": null,
+  "log_files": {
+    "controller": "C:\\Users\\computer\\Documents\\deepseek-harness\\default-workspace\\rime-faas\\rime-chaos-lmh2hi6a\\controller.log",
+    "chaos-a-e82b2158": "C:\\Users\\computer\\Documents\\deepseek-harness\\default-workspace\\rime-faas\\rime-chaos-lmh2hi6a\\worker-chaos-a-e82b2158.log",
+    "chaos-b-e82b2158": "C:\\Users\\computer\\Documents\\deepseek-harness\\default-workspace\\rime-faas\\rime-chaos-lmh2hi6a\\worker-chaos-b-e82b2158.log"
+  }
+}
+CHAOS_CHECK_PASS

@@ -1,0 +1,16 @@
+title: Rime — Serverless control room
+mode: READ-ONLY DEMO
+functions: 3
+auth_button_hidden: True
+public_invoke_buttons: 3
+composer_options: 3
+access_strip: Read-only demoAdmin writes are disabled. Run the public demo functions and watch containers appear, then disappear at zero.
+drawer_title: hello v1
+drawer_status: Succeeded
+drawer_log_lines: 1
+drawer_log_text: hello called for recruiter
+ledger_rows: 5
+success_badge: Success 100% · 5 finished
+top_screenshot_mode: READ-ONLY DEMO
+mobile: {'inner': 390, 'doc': 390, 'body': 390}
+errors: []

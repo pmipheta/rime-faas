@@ -1,0 +1,10 @@
+GET /v1/system -> 200 {'name': 'Rime', 'version': '0.1.0', 'admin_enabled': False, 'public_read': True, 'public_invoke_per_minute': 12, 'sync_wait_seconds': 5.0, 'max_timeout_seconds': 86400.0, 'max_payload_bytes': 1000000}
+GET /v1/functions -> 200 ['counter', 'hello', 'slow-job']
+GET /v1/overview -> 200 functions 3 queued 0 running 0
+anonymous invalid PUT /v1/functions/{name} -> 403 admin_disabled
+anonymous malformed internal register -> 401 unauthorized
+anonymous lease request -> 401 unauthorized
+GET /metrics -> 200 # HELP rime_info Build information for the Rime controller.
+public invoke hello -> 202 inv_d9faca915664ba66140f14e9
+hello terminal -> succeeded cold_start True attempts 1 result {'message': 'Hello, Final health check!', 'request_id': 'inv_d9faca915664ba66140f14e9', 'function': 'hello', 'version': 1} error None
+public logs -> 200 [('stdout', 'hello called for Final health check')]

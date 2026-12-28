@@ -1,0 +1,216 @@
+# Rime
+
+[![CI/CD](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml)
+&nbsp;·&nbsp; **Python 3.12** &nbsp;·&nbsp; **FastAPI** &nbsp;·&nbsp; **Docker + Kubernetes** &nbsp;·&nbsp; **MIT**
+
+**Serverless, without the 15-minute leash.** Rime is a distributed, self-hosted FaaS engine for Python handlers and OCI images. It scales containers to zero when idle, keeps durable invocation state through worker deaths, mounts persistent state volumes, and schedules GPU work only onto GPU-capable workers.
+
+### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
+
+The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the three seeded public functions (`hello`, `counter`, `slow-job`) and watch live logs. No credentials are required and none are published in this repository.
+
+![Rime control room](docs/images/control-room.png)
+
+| Live invocation logs | Invocation ledger |
+|---|---|
+| ![Live invocation logs](docs/images/live-logs.png) | ![Invocation ledger](docs/images/invocation-ledger.png) |
+| **Mobile layout** | |
+| ![Rime on mobile](docs/images/control-room-mobile.png) | |
+
+## What it does
+
+- **Python handlers or OCI images.** Submit a single `handler.py` or reference an image that implements a tiny HTTP contract.
+- **Immutable function versions.** Every deploy creates a new version; invocations keep the version that ran them.
+- **Durable long-running jobs.** Asynchronous invocations survive a client disconnect and can run far beyond a 15-minute limit; timeouts are configurable up to 24 hours.
+- **Scale-to-zero warm pools.** Workers reuse containers for sequential work and reap them after `idle_ttl_seconds`; zero replicas is the normal idle state.
+- **Lease-fenced distributed workers.** Pull-model workers claim jobs with tokens, heartbeat independently, and a stale worker cannot overwrite a result after losing its lease. Lost work is retried.
+- **Persistent state.** Optional `/state` volumes hold data across container removal; functions declare a storage domain so work only goes to workers with the matching volume.
+- **GPU-aware scheduling.** GPU requirements gate both lease eligibility and runtime device/resource requests.
+- **Live logs and result history.** Each invocation streams stdout/stderr and keeps payload, result/error, timing, retries and cold/warm status.
+- **Two real runtimes.** Docker for a laptop or single VPS; Kubernetes for in-cluster function Pods. Same control plane, workers and API.
+- **Operable by default.** Prometheus metrics, OpenAPI docs, a CLI, health checks, a responsive control-room dashboard and deliberate auth modes.
+
+## Architecture at a glance
+
+```mermaid
+flowchart LR
+    U["Dashboard / CLI / API clients"] --> C["Rime controller<br/>FastAPI · SQLite WAL ledger"]
+    A["Admin token"] --> C
+    C -->|"lease jobs · heartbeat · logs · complete"| W1["Worker A<br/>warm pool + idle reaper"]
+    C -->|"same protocol"| W2["Worker B"]
+    W1 -->|"Docker SDK"| F1["Python runtime / OCI containers"]
+    W2 -->|"Kubernetes API"| F2["Function Pods + PVCs"]
+    C --> UI["Static dashboard /ui/"]
+    C --> M["Prometheus /metrics"]
+```
+
+The controller is the only writer to the ledger. Workers have no shared memory with it and can run on more than one machine. Function containers never see the worker token. Full design: [docs/architecture.md](docs/architecture.md) and the [design specification](docs/superpowers/specs/2026-12-28-rime-faas-design.md).
+
+## Quickstart on Docker Desktop / Docker Engine
+
+Prerequisites: Docker with Compose v2 and Linux containers. Python 3.11+ for the CLI and tests.
+
+```bash
+git clone https://github.com/pmipheta/rime-faas.git
+cd rime-faas
+
+# 1. Prepare two different secrets
+cp .env.example .env
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # put one value in .env for RIME_ADMIN_TOKEN
+python -c "import secrets; print(secrets.token_urlsafe(32))"   # and a different one for RIME_WORKER_TOKEN
+
+# 2. The worker launches the Python function runtime image
+docker build -f docker/runtime-python.Dockerfile -t rime-runtime-python:local .
+
+# 3. Start controller + worker; demo functions seed on first start
+docker compose up -d --build
+docker compose ps
+```
+
+Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `hello`, `counter`, and `slow-job` on startup. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
+
+The `counter` function writes a real `/state` volume; run it, wait for `idle_ttl_seconds` (20 s on the demo functions) to see it scale to zero, then run it again and the count continues. `slow-job` accepts `{"seconds": 4}` and streams progress.
+
+### Use the CLI
+
+```bash
+python -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+
+export RIME_ADMIN_TOKEN="<your admin token>"   # Windows PowerShell: $env:RIME_ADMIN_TOKEN="..."
+rime invoke hello --event '{"name":"world"}'
+rime invoke slow-job --event '{"seconds":3}' --async
+rime logs <invocation-id>
+rime deploy my-handler --code ./handler.py --timeout 60 --idle-ttl 30 --public-invoke
+rime workers
+```
+
+### Call the API directly
+
+```bash
+curl -X PUT http://127.0.0.1:16000/v1/functions/echo \
+  -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"runtime":"python","code":"def handler(event, context):\n    return {\"echo\": event}\n"}'
+
+curl -X POST http://127.0.0.1:16000/v1/functions/echo/invoke \
+  -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  -H 'X-Rime-Async: true' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Ada"}'
+
+curl -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  http://127.0.0.1:16000/v1/invocations/<invocation-id>
+curl -N -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
+  http://127.0.0.1:16000/v1/invocations/<invocation-id>/stream
+```
+
+Sync invokes wait up to `RIME_SYNC_WAIT_SECONDS` and then return HTTP 202 with the invocation id; async invokes return 202 immediately. Both are durable. OpenAPI docs are at `/docs` on the controller. Full API details and auth modes: [docs/architecture.md](docs/architecture.md#data-visibility-and-auth).
+
+## The contract
+
+**Python function** (`handler.py`, up to 256 KiB, stdlib plus the runtime image; put custom dependencies in an image function):
+
+```python
+def handler(event, context):
+    print("hello from a real container")
+    return {"echo": event, "request_id": context["request_id"]}
+```
+
+The worker sends `{"event": ..., "context": {...}}` to the container's `POST /invoke` and expects `{"result": ...}`. Context contains `request_id` (stable across retries), `function`, `version`, `attempt` and `idempotency_key`. Async handlers are supported.
+
+**OCI image function** examples live in [examples/image-function](examples/image-function): listen on port 8080, expose `GET /healthz`, and implement `POST /invoke` returning `{"result": ...}`. The example is a tiny stdlib HTTP server and a one-command container build.
+
+## Kubernetes
+
+```bash
+kubectl create namespace rime --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n rime create secret generic rime-secrets \
+  --from-literal=RIME_ADMIN_TOKEN="$(openssl rand -hex 32)" \
+  --from-literal=RIME_WORKER_TOKEN="$(openssl rand -hex 32)"
+
+# Option A: images from GHCR
+kubectl apply -k deploy/k8s/base
+# Option B: images built locally on Docker Desktop
+kubectl apply -k deploy/k8s/local
+
+kubectl -n rime port-forward svc/rime-controller 8000:8000
+# http://127.0.0.1:8000/ui/
+```
+
+The worker creates function Pods and optional stateful PVCs in the `rime` namespace; its Role is namespace-scoped and function Pods do not get a service account token. Stateful function Pods use RWO PVCs and one active invocation. See [docs/kubernetes.md](docs/kubernetes.md) for the local overlay, storage, GPU and cleanup details.
+
+## Reliability semantics and honest limits
+
+- **Delivery is at-least-once** when a lease expires. Retried attempts reuse the invocation id; side-effecting handlers should dedupe with `context.request_id` or `context.idempotency_key`.
+- **Lease tokens fence stale workers.** Heartbeats extend ownership; expiry, grace periods, maximum attempts and worker deregistration are handled by the controller + reaper.
+- **Warm reuse is per worker.** A cold start after scale-to-zero is visible as `cold_start=true` and measured in `startup_ms`.
+- **Logs are capped** at 2,000 lines / 256 KiB per invocation with a truncation line. If a worker dies before its final upload, the last tail can be missing.
+- **Single controller.** SQLite WAL is durable for this deployment; controller HA is not implemented. Workers scale horizontally.
+- **Not a hostile multi-tenant sandbox.** The Docker socket / pod-create permission is powerful; treat publishers as trusted. The public demo disables admin and serves only audited demo functions. See [docs/security.md](docs/security.md).
+- **Images tags are mutable.** Use digest references for reproducibility; UI marks tag-pinned vs digest-pinned images.
+- **No GPU hardware was available during development.** GPU scheduling/request paths are tested, GPU performance is not claimed. The public deployment runs CPU-only.
+- **Kubernetes specifics:** controller is one replica with a `Recreate` strategy; stateful functions are RWO/single-instance; a worker restart can leave pods from the old worker id for manual cleanup.
+
+More detail: [architecture](docs/architecture.md), [security](docs/security.md), [Kubernetes](docs/kubernetes.md), [benchmarks](docs/benchmarks.md).
+
+## Measured, not guessed
+
+On the local Windows 11 / Docker Desktop (WSL2) test machine, with one worker, 4 slots, and a CPU-light Python handler:
+
+| Result | Measurement |
+|---|---|
+| Cold start (5 runs, all genuinely cold) | end-to-end p50 **1.96 s**, p95 **2.29 s**; startup p50 **1.90 s** |
+| Warm invocation (30 runs, all warm) | server total p50 **193 ms**, p95 **207 ms**; handler itself p50 **5.3 ms** |
+| Burst of 40 async invokes at `max_concurrency=4` | **40/40 succeeded**, 3.03 s wall → **13.2 req/s**; 3 extra cold starts |
+| Worker killed mid-job | same invocation completed by the other worker, **attempt 2**, total 20.7 s from submit to success |
+
+Warm total includes the worker's 200 ms poll interval, logs and completion; `run_ms` isolates handler execution. Full methodology, environment and raw JSON: [docs/benchmarks.md](docs/benchmarks.md) and [docs/benchmarks.json](docs/benchmarks.json). Recovery evidence: [docs/evidence/chaos-worker-loss.txt](docs/evidence/chaos-worker-loss.txt).
+
+## Testing
+
+```bash
+pip install -e ".[dev]"
+ruff check src tests
+ruff format --check src tests
+pytest -m "not integration" --cov=rime_faas --cov-fail-under=80
+
+# real containers (Docker daemon required)
+docker build -f docker/runtime-python.Dockerfile -t rime-runtime-python:local .
+docker build -t rime-example-image:local examples/image-function
+pytest -m integration -v
+```
+
+- **257 unit tests** cover validation, ledger transactions, publishing, idempotency, leases/fencing/retries, API auth modes and rate limits, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI and demo seeding.
+- **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
+- **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
+- **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed counter (count 1 → 2), logs and idle scale-to-zero.
+- CI runs the unit + coverage gate, the real-Docker tests, builds/pushes three GHCR images, then deploys to the VPS on main with HTTP and HTTPS smoke tests.
+- Browser checks cover public, admin, read-only-demo and locked modes, wrong/correct admin sign-in, live invoke + SSE logs, restricted details and views from 390 px to 1440 px without document-level horizontal overflow. UI assets and fonts are local; no CDN requests.
+
+Current CI status: [![CI/CD](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml).
+
+## Project layout
+
+```text
+src/rime_faas/
+  api.py            FastAPI controller, auth, SSE, static dashboard mount
+  service.py        all ledger/business rules: versions, invocations, leases, logs, metrics
+  db.py             serialized SQLite WAL ledger + schema
+  worker.py         lease loop, warm pools, execution, log upload, shutdown
+  runtime/          function spec/log types, Docker and Kubernetes backends
+  function_server.py  tiny HTTP wrapper used by the Python runtime image
+  cli.py            Typer CLI: deploy, invoke, logs, workers
+  seed.py           controller-owned demo function seeding
+  ui/               static dashboard + self-hosted fonts
+runtime/ .. docker/ .. deploy/k8s/{base,local} .. docker-compose*.yml
+examples/ .. scripts/{benchmark,chaos_worker_loss}.py .. tests/{unit,integration}
+docs/              architecture, security, Kubernetes, benchmarks, evidence, design docs
+```
+
+[examples/image-function](examples/image-function) shows the OCI contract. The full design and build plan are under [docs/superpowers](docs/superpowers).
+
+## License
+
+MIT. Dashboard fonts (IBM Plex Sans, JetBrains Mono) are bundled under the SIL Open Font License; license texts are in [ui/fonts](src/rime_faas/ui/fonts).

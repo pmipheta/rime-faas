@@ -1,0 +1,150 @@
+# Rime architecture
+
+Rime separates the control plane from execution. A small durable controller owns all state and makes every scheduling decision; stateless workers hold warm containers and talk to the controller over HTTP. Nothing in a worker is required for another worker to recover its work.
+
+```text
+                 admin / CLI / dashboard              public visitors
+                              |                               |
+                              v                               v
+        +-------------------------------------------------------------+
+        |  Rime controller (FastAPI, single writer)                    |
+        |  REST API | auth modes | public rate limit | SSE | /metrics  |
+        |  SQLite WAL ledger at /data/rime.db                          |
+        +-----------------------------+-------------------------------+
+                                      ^ lease, heartbeat, logs, complete
+                         +------------+-------------+
+                         |                          |
+                  +------+------+            +------+------+
+                  |  worker A   |            |  worker B   |   ...
+                  |  warm pool  |            |  warm pool  |
+                  |  idle reaper|            |  idle reaper|
+                  +------+------+            +------+------+
+                         | Docker SDK               | Kubernetes API
+                 +-------+---------+       +--------+---------+
+                 | Python runtime / image containers | function pods |
+                 +-----------------------------------+
+```
+
+## Control plane
+
+- ```rime_faas.api:create_app``` is the FastAPI factory. It serves the REST API, the static dashboard at `/ui/`, OpenAPI docs at `/docs` and Prometheus text metrics at `/metrics`.
+- `RimeService` in `rime_faas/service.py` owns every business rule and is the only code that writes to SQLite. One serialized connection with `BEGIN IMMEDIATE` write transactions keeps invariants atomic even when requests race. WAL mode still lets a backup process read.
+- The ledger stores functions, immutable versions, invocations, logs, workers and lease state. Times are epoch seconds; the API converts them to ISO-8601 UTC.
+- The background reaper expires leases even when no worker is polling. Lease requests also reap before selecting work.
+
+## Function versions
+
+Publishing always creates a new immutable version. Old invocations retain the version that accepted them.
+
+Each version holds its runtime (`python` or `image`), source/image reference, source fingerprint, timeout, idle TTL, memory, CPU, concurrency limit, GPU request, optional state domain, public-invoke flag and environment variables. Public reads expose configuration, not source code or environment.
+
+- Code functions are a single `handler.py` of at most 256 KiB. It must parse and define a top-level `handler(event, context)`. The base runtime supplies the standard library and the HTTP wrapper.
+- Image functions are OCI images that implement the HTTP contract below. Image tags can move; use `name@sha256:...` references when reproducibility matters.
+- The public function object includes a `sha256` fingerprint and an `image_digest_pinned` flag. For Python, the fingerprint covers source bytes; for images it covers the reference string, not the pulled image content.
+
+## Invocation lifecycle
+
+`queued` → `running` → `succeeded` | `failed` | `timed_out`, with `running` → `queued` when a lease expires before the attempt budget is exhausted.
+
+1. The API validates the event (at most 1 MB compact JSON), checks authorization and public rate limits, then inserts a `queued` invocation. An `Idempotency-Key` is unique per function; a replay returns the original invocation and payload.
+2. A worker requests a lease with its free-slot count. In one transaction the controller reaps expired leases, selects FIFO queued jobs eligible for that worker, checks global per-function concurrency, increments the attempt, assigns a random `lease_token`, sets a deadline on first start and commits.
+3. The worker acquires or starts a compatible warm instance for `(function_id, version_id)` and posts `{"event": ..., "context": ...}` to its HTTP endpoint. It heartbeats independently of that HTTP call, so long jobs keep their lease.
+4. Logs are uploaded as they appear and replaced with a complete final slice before completion.
+5. Completion must carry the current worker's `lease_token`. The controller accepts it only while the invocation is `running` and the token matches. A stale worker gets `409 lease_lost` and must stop its container.
+6. On success the instance returns to the warm pool. On failure, timeout, lease loss or worker shutdown it is removed.
+
+### Synchronous and asynchronous calls
+
+- Default sync invoke waits up to `RIME_SYNC_WAIT_SECONDS` (20 by default). Terminal → HTTP 200 with result/error; still queued or running → HTTP 202 with the invocation id. This makes the HTTP timeout separate from job lifetime.
+- `X-Rime-Async: true` returns 202 immediately. The job lives in the ledger, survives client disconnects, and can run for its configured timeout (up to 86,400 seconds).
+- `context.request_id` is the stable invocation id across retries. `context.idempotency_key` is the client's header or null. Handlers with side effects should deduplicate using one of them.
+
+### Leases and fencing
+
+- Every lease sets `lease_expires_at = now + RIME_LEASE_SECONDS` and `deadline_at = now + timeout_seconds` on the first attempt.
+- Heartbeats extend the lease for all running invocations owned by that worker.
+- An expired lease is requeued while attempts remain; if the invocation deadline has passed it becomes `timed_out`; after `RIME_MAX_ATTEMPTS` (3 by default) without a successful owner it becomes `failed`.
+- Worker deregistration requeues its running invitations immediately. An ungraceful worker death is recovered by the reaper.
+- Delivery is at-least-once. A worker can have started a request and then lost its lease; the second worker runs the same invocation. Tokens fence stale completions, not duplicate side effects.
+
+## Warm pools, scale-to-zero and logs
+
+- A worker can lease up to its free slot count (default 4). Each container serves one in-flight request at a time.
+- Sequential work for the same version reuses an idle container (`cold_start=false`, `startup_ms=0`). Concurrent work starts extra containers until the function's `max_concurrency` or the worker's slots are exhausted.
+- The worker idles out containers after the version's `idle_ttl_seconds`. A normal idle state is zero replicas. Workers include their current instances in every heartbeat so the controller and dashboard can show warm replicas.
+- Container stdout/stderr are captured per container. The worker polls logs from the container's start timestamp for that invocation, appends new lines live and finally replaces the log set with the complete slice before completion.
+- Logs are capped at 2,000 lines and 256 KiB; a system line marks truncation. If a worker dies before its final upload, the last tail can be lost; logs already uploaded remain.
+
+## Stateful functions
+
+Set `stateful=true` and a `state_domain`. This mounts persistent storage at `/state`:
+
+- Docker: named volume `rime-state-<function>`.
+- Kubernetes: a ReadWriteOnce PVC `rime-state-<function>`.
+
+Stateful versions are forced to `max_concurrency=1`. A function can only lease to a worker advertising the same `state_domain`, so a volume is not silently switched to a different host. Operators sharing storage across workers (for example one Docker host or an RWX Kubernetes class) configure the same domain; workers without a matching domain never receive the job. Storage itself survives container/pod removal and scale-to-zero.
+
+## GPU-aware scheduling
+
+Set `gpu=N` on a version and `RIME_GPU_COUNT` on workers. A job only leases to a worker with enough advertised capacity. Runtime requests:
+
+- Docker: `DeviceRequests` for the NVIDIA driver and count N.
+- Kubernetes: limits `nvidia.com/gpu: "N"`; a separate GPU device plugin is required on the cluster.
+
+No NVIDIA GPU was available in the build environment, so GPU request construction and lease eligibility are automated-tested but **not hardware-validated**.
+
+## Runtime contracts
+
+### Python runtime
+
+```python
+def handler(event, context):
+    return {"ok": True}
+```
+
+Async handlers are awaited. The function server exposes `GET /healthz` and `POST /invoke`, receives `{"event": ..., "context": {...}}` and returns `{"result": ...}`. Handler exceptions return HTTP 500 with `{"error": {"type", "message", "traceback"}}` and are printed to stderr (captured as logs).
+
+Code functions are mounted read-only at `/app/function`. The base runtime image is `python:3.12-slim` with FastAPI/uvicorn and a non-root user (UID 10001). Custom Python dependencies belong in an image function.
+
+### Image runtime contract
+
+An image function must listen on port 8080 and implement:
+
+- `GET /healthz` → HTTP 200 when ready.
+- `POST /invoke` with JSON `{"event": ..., "context": ...}` → 2xx JSON `{"result": ...}`. Other statuses or shapes are reported as a failed invocation, with response details in the error.
+
+The worker uses that health endpoint for readiness in both runtimes. Container images are trusted only as much as the admin who published them.
+
+## Workers
+
+Workers are stateless processes/containers that can be scaled horizontally. Configuration comes from environment variables:
+
+- `RIME_CONTROL_URL`, `RIME_WORKER_TOKEN`, `RIME_WORKER_ID` (defaults to a sanitized hostname)
+- `RIME_RUNTIME` = `docker` or `kubernetes`
+- `RIME_MAX_SLOTS`, `RIME_GPU_COUNT`, `RIME_STATE_DOMAIN`
+- `RIME_CODE_RUNTIME_IMAGE`, plus runtime-specific settings
+
+Each worker registers labels/capabilities, heartbeats, polls with a constant short interval, leases work, and reports completion. Startup removes pods/containers left by its own previous worker id. A worker that dies mid-job is handled by lease expiry.
+
+## Data visibility and auth
+
+| Actor | Credential | Can read metadata | Can see invocation payload/result/logs | Can publish/delete | Can invoke |
+|---|---|---|---|---|---|
+| Admin | Bearer admin token; unavailable if `RIME_ADMIN_DISABLED=true` | Yes | Yes (any function) | Yes | Any function |
+| Public viewer | None when `RIME_PUBLIC_READ=true` | Yes | Only for versions with `public_invoke=true` | No | Only public functions, rate-limited |
+| Worker | Bearer worker token | Internal endpoints only | Internal lease/log endpoints only | No | Internal only |
+
+Function source and environment are never returned by public read APIs. Invocation lists never include payload, result, error text or logs; those live in detail endpoints. Admin tokens and worker tokens are compared in constant time and never logged. The browser keeps an entered admin token only in `sessionStorage`.
+
+## Known limits
+
+- Controller is a single writer and single point of failure; SQLite is local state. Horizontal scaling applies to workers, not the controller. A shared database would be the next step for controller HA.
+- Container isolation is not a hard multi-tenant boundary. The worker needs a Docker socket or Kubernetes pod-create rights. The public deployment disables the admin API; only audited demo functions are public.
+- Kubernetes stateful functions use RWO PVCs; multi-node use requires a storage class/domain that makes the volume accessible or all relevant workers on one node.
+- Stateful functions run with one active invocation. They are not a distributed database.
+- Image tags are mutable. Pin digests for stable content.
+- Logs can lose their final tail if a worker is killed between upload and completion.
+- Worker startup cleanup only knows its own worker id. Pods/containers left by a permanently retired worker need a janitor or manual cleanup.
+- GPU hardware was not available for validation. See the design doc for full scope and non-goals.
+
+More detail: [design specification](superpowers/specs/2026-12-28-rime-faas-design.md), [implementation plan](superpowers/plans/2026-12-28-rime-faas.md), [security](security.md), [benchmarks](benchmarks.md).

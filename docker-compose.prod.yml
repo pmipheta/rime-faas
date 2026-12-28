@@ -1,0 +1,78 @@
+name: rime
+
+x-rime-healthcheck: &rime-healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+  interval: 5s
+  timeout: 5s
+  retries: 12
+  start_period: 10s
+
+services:
+  app:
+    image: ghcr.io/pmipheta/rime-faas-controller:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      # Public showcase: read-only browsing plus anonymous public function invokes. No admin API.
+      RIME_ADMIN_TOKEN: ${RIME_ADMIN_TOKEN:-}
+      RIME_WORKER_TOKEN: ${RIME_WORKER_TOKEN:?set RIME_WORKER_TOKEN in .env}
+      RIME_ADMIN_DISABLED: "true"
+      RIME_PUBLIC_READ: "true"
+      RIME_SYNC_WAIT_SECONDS: "${RIME_SYNC_WAIT_SECONDS:-5}"
+      RIME_PUBLIC_INVOKE_PER_MINUTE: "${RIME_PUBLIC_INVOKE_PER_MINUTE:-12}"
+      RIME_PUBLIC_INVOKE_WINDOW_SECONDS: "60"
+      RIME_TRUST_PROXY: "true"
+      RIME_REAPER_INTERVAL_SECONDS: "2"
+      RIME_DATA_DIR: /data
+      RIME_DB_PATH: /data/rime.db
+      RIME_SEED_DEMO: "true"
+      RIME_DEMO_STATE_DOMAIN: vps
+    volumes:
+      - rime-data:/data
+    ports:
+      - "127.0.0.1:16000:8000"
+    healthcheck: *rime-healthcheck
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.rime.rule=Host(`rime.srv1971066.hstgr.cloud`)"
+      - "traefik.http.routers.rime.entrypoints=websecure"
+      - "traefik.http.routers.rime.tls=true"
+      - "traefik.http.routers.rime.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.rime.service=rime"
+      - "traefik.http.services.rime.loadbalancer.server.port=8000"
+    networks:
+      - internal
+      - web
+
+  worker:
+    image: ghcr.io/pmipheta/rime-faas-worker:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      RIME_WORKER_TOKEN: ${RIME_WORKER_TOKEN:?set RIME_WORKER_TOKEN in .env}
+      RIME_CONTROL_URL: http://app:8000
+      RIME_RUNTIME: docker
+      RIME_STATE_DOMAIN: vps
+      RIME_MAX_SLOTS: "3"
+      RIME_GPU_COUNT: "0"
+      RIME_CODE_RUNTIME_IMAGE: ghcr.io/pmipheta/rime-runtime-python:${IMAGE_TAG:-latest}
+      RIME_DOCKER_NETWORK: rime-sandbox
+      RIME_POLL_INTERVAL: "0.25"
+      RIME_LOG_POLL_INTERVAL: "0.5"
+      RIME_IDLE_CHECK_INTERVAL: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - internal
+      - sandbox
+
+volumes:
+  rime-data:
+
+networks:
+  internal:
+  web:
+  sandbox:
+    external: true
+    name: rime-sandbox

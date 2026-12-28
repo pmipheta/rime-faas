@@ -1,0 +1,70 @@
+name: rime
+
+x-rime-healthcheck: &rime-healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+  interval: 5s
+  timeout: 5s
+  retries: 12
+  start_period: 10s
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/controller.Dockerfile
+    image: rime-faas-controller:local
+    restart: unless-stopped
+    environment:
+      RIME_ADMIN_TOKEN: ${RIME_ADMIN_TOKEN:?set RIME_ADMIN_TOKEN in .env}
+      RIME_WORKER_TOKEN: ${RIME_WORKER_TOKEN:?set RIME_WORKER_TOKEN in .env}
+      RIME_ADMIN_DISABLED: "false"
+      RIME_PUBLIC_READ: "${RIME_PUBLIC_READ:-true}"
+      RIME_SYNC_WAIT_SECONDS: "${RIME_SYNC_WAIT_SECONDS:-10}"
+      RIME_PUBLIC_INVOKE_PER_MINUTE: "${RIME_PUBLIC_INVOKE_PER_MINUTE:-20}"
+      RIME_TRUST_PROXY: "false"
+      RIME_DATA_DIR: /data
+      RIME_DB_PATH: /data/rime.db
+      RIME_SEED_DEMO: "true"
+      RIME_DEMO_STATE_DOMAIN: local
+    volumes:
+      - rime-data:/data
+    ports:
+      - "127.0.0.1:16000:8000"
+    healthcheck: *rime-healthcheck
+    networks:
+      - internal
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    image: rime-faas-worker:local
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      RIME_WORKER_TOKEN: ${RIME_WORKER_TOKEN:?set RIME_WORKER_TOKEN in .env}
+      RIME_CONTROL_URL: http://app:8000
+      RIME_RUNTIME: docker
+      RIME_STATE_DOMAIN: local
+      RIME_MAX_SLOTS: "4"
+      RIME_GPU_COUNT: "0"
+      RIME_CODE_RUNTIME_IMAGE: rime-runtime-python:local
+      RIME_DOCKER_NETWORK: rime-sandbox
+      RIME_POLL_INTERVAL: "0.2"
+      RIME_LOG_POLL_INTERVAL: "0.5"
+      RIME_IDLE_CHECK_INTERVAL: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - internal
+      - sandbox
+
+volumes:
+  rime-data:
+
+networks:
+  internal:
+  sandbox:
+    name: rime-sandbox

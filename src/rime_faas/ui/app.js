@@ -72,7 +72,8 @@
     detailAbort: null,
     detailPollTimer: null,
     authBusy: false,
-    invokeBusy: false
+    invokeBusy: false,
+    deployBusy: false
   };
 
   function byId(id) {
@@ -388,6 +389,15 @@
     var stripUse = byId("access-strip-icon").querySelector("use");
     if (stripUse) {
       stripUse.setAttribute("href", "#" + (ACCESS_ICONS[mode] || "i-lock"));
+    }
+    byId("demo-banner").hidden = mode !== "demo";
+    byId("deploy").hidden = !state.auth.admin;
+    byId("deploy-nav").hidden = !state.auth.admin;
+    if (!state.auth.admin) {
+      clearDeployError();
+      var staleDeployResult = byId("deploy-result");
+      staleDeployResult.hidden = true;
+      staleDeployResult.textContent = "";
     }
     byId("app-content").hidden = !state.auth.read;
     var gate = byId("auth-gate");
@@ -1062,6 +1072,201 @@
     }
   }
 
+  function updateDeploySourceFields() {
+    var source = byId("deploy-source").value;
+    byId("deploy-code-field").hidden = source !== "python";
+    byId("deploy-image-field").hidden = source !== "image";
+  }
+
+  function updateDeployStateFields() {
+    byId("deploy-state-domain-field").hidden = !byId("deploy-stateful").checked;
+  }
+
+  function clearDeployError() {
+    var error = byId("deploy-error");
+    error.hidden = true;
+    error.textContent = "";
+  }
+
+  function showDeployError(message) {
+    var error = byId("deploy-error");
+    error.textContent = message;
+    error.hidden = false;
+  }
+
+  function setDeployBusy(busy) {
+    state.deployBusy = busy;
+    byId("deploy-submit").disabled = busy;
+    setText("deploy-button-label", busy ? "Deploying…" : "Deploy function");
+    byId("deploy-form").setAttribute("aria-busy", busy ? "true" : "false");
+  }
+
+  function deployNumber(id, min, max, integer, message) {
+    var raw = byId(id).value.trim();
+    var value = Number(raw);
+    if (
+      raw === "" ||
+      !isFinite(value) ||
+      value < min ||
+      value > max ||
+      (integer && Math.floor(value) !== value)
+    ) {
+      throw new Error(message);
+    }
+    return value;
+  }
+
+  function deployErrorMessage(error) {
+    var payload = error && error.payload;
+    if (payload && payload.detail) {
+      if (typeof payload.detail === "string") {
+        return payload.detail;
+      }
+      if (Array.isArray(payload.detail)) {
+        return payload.detail
+          .map(function (item) {
+            if (item && typeof item.msg === "string") {
+              return item.msg.replace(/^Value error, /, "");
+            }
+            return JSON.stringify(item);
+          })
+          .join(" · ");
+      }
+    }
+    return error && error.message ? error.message : "Deploy failed.";
+  }
+
+  function resetDeployForm() {
+    byId("deploy-form").reset();
+    updateDeploySourceFields();
+    updateDeployStateFields();
+    clearDeployError();
+    var result = byId("deploy-result");
+    result.hidden = true;
+    result.textContent = "";
+    setDeployBusy(false);
+    byId("deploy-name").focus();
+  }
+
+  async function submitDeploy(event) {
+    event.preventDefault();
+    if (state.deployBusy) {
+      return;
+    }
+    clearDeployError();
+    var result = byId("deploy-result");
+    result.hidden = true;
+    result.textContent = "";
+    if (!state.auth.admin) {
+      showDeployError("Sign in as admin to deploy a function.");
+      return;
+    }
+    var name = byId("deploy-name").value.trim();
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) {
+      showDeployError(
+        "Function name must be 1–40 lowercase letters, digits or hyphens, start and end with a letter or digit."
+      );
+      byId("deploy-name").focus();
+      return;
+    }
+    var source = byId("deploy-source").value;
+    var payload = {
+      runtime: source === "image" ? "image" : "python",
+      description: byId("deploy-description").value.trim(),
+      env: {},
+      public_invoke: byId("deploy-public").checked
+    };
+    try {
+      payload.timeout_seconds = deployNumber(
+        "deploy-timeout",
+        1,
+        86400,
+        false,
+        "Timeout must be between 1 and 86400 seconds."
+      );
+      payload.idle_ttl_seconds = deployNumber(
+        "deploy-idle-ttl",
+        1,
+        86400,
+        false,
+        "Idle TTL must be between 1 and 86400 seconds."
+      );
+      payload.memory_mb = deployNumber(
+        "deploy-memory",
+        32,
+        8192,
+        true,
+        "Memory must be a whole number between 32 and 8192 MB."
+      );
+      payload.cpu = deployNumber(
+        "deploy-cpu",
+        0.05,
+        8,
+        false,
+        "CPU must be between 0.05 and 8 cores."
+      );
+    } catch (error) {
+      showDeployError(error.message);
+      return;
+    }
+    if (source === "image") {
+      var image = byId("deploy-image").value.trim();
+      if (!image) {
+        showDeployError("Enter an OCI image reference.");
+        byId("deploy-image").focus();
+        return;
+      }
+      payload.image = image;
+    } else {
+      var code = byId("deploy-code").value;
+      if (!code.trim()) {
+        showDeployError("Paste the Python handler.py source before deploying.");
+        byId("deploy-code").focus();
+        return;
+      }
+      payload.code = code;
+    }
+    var stateful = byId("deploy-stateful").checked;
+    payload.stateful = stateful;
+    if (stateful) {
+      var domain = byId("deploy-state-domain").value.trim();
+      if (!domain) {
+        showDeployError("State domain is required for a stateful function.");
+        byId("deploy-state-domain").focus();
+        return;
+      }
+      payload.state_domain = domain;
+    }
+    setDeployBusy(true);
+    try {
+      var data = await apiFetch("/v1/functions/" + encodeURIComponent(name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      var version =
+        data && data.version && data.version.version !== undefined
+          ? data.version.version
+          : "?";
+      var runtime =
+        data && data.version && data.version.runtime ? data.version.runtime : payload.runtime;
+      result.textContent =
+        "Deployed " + name + " v" + version + " (" + runtime + "). Open Functions to invoke it.";
+      result.hidden = false;
+      showToast("Deployed " + name + " v" + version + ".");
+      state.selectedFunction = name;
+      await loadOverview();
+    } catch (error) {
+      if (error && error.status === 401) {
+        showDeployError("Admin sign-in is required to deploy functions.");
+      } else {
+        showDeployError(deployErrorMessage(error));
+      }
+    } finally {
+      setDeployBusy(false);
+    }
+  }
+
   function openAuthDialog(note) {
     var dialog = byId("auth-dialog");
     var input = byId("auth-token-input");
@@ -1641,6 +1846,17 @@
       }
     });
 
+    byId("deploy-form").addEventListener("submit", submitDeploy);
+    byId("deploy-source").addEventListener("change", function () {
+      updateDeploySourceFields();
+      clearDeployError();
+    });
+    byId("deploy-stateful").addEventListener("change", function () {
+      updateDeployStateFields();
+      clearDeployError();
+    });
+    byId("deploy-reset").addEventListener("click", resetDeployForm);
+
     byId("invoke-form").addEventListener("submit", submitInvoke);
     byId("invoke-function").addEventListener("change", function (event) {
       state.selectedFunction = event.target.value;
@@ -1687,7 +1903,7 @@
       }
     });
 
-    var sections = ["overview", "functions", "invocations", "workers"];
+    var sections = ["overview", "functions", "deploy", "invocations", "workers"];
     if ("IntersectionObserver" in window) {
       var observer = new IntersectionObserver(function (entries) {
         entries.forEach(function (entry) {
@@ -1717,6 +1933,8 @@
       state.token = "";
     }
     bindEvents();
+    updateDeploySourceFields();
+    updateDeployStateFields();
     try {
       state.system = await apiFetch("/v1/system", { noAuth: true });
       applySystem();

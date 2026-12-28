@@ -7,15 +7,19 @@
 
 ### [Open the live control room →](https://rime.srv1971066.hstgr.cloud/ui)
 
-The public demo is **read-only with the admin API disabled**. Anyone can browse functions, workers and ledgers, then invoke the four seeded public functions (`cron-next`, `markdown`, `short-links`, `site-health`) and watch live logs. `site-health` also runs automatically every five minutes from a durable schedule. No credentials are required and none are published in this repository.
+The public demo is **read-only with the admin API disabled**. A read-only demo banner makes this explicit, and the Deploy form is never shown. Anyone can browse functions, workers and ledgers, then invoke the four seeded public functions (`cron-next`, `markdown`, `short-links`, `site-health`) and watch live logs. `site-health` also runs automatically every five minutes from a durable schedule. No credentials are required and none are published in this repository.
+
+On an admin-enabled controller (for example your local `rime up` stack), signing in with the admin token reveals an **admin-only Deploy form**: paste a Python `handler.py` or point at an OCI image, optionally make it public, and publish a new immutable version from the browser. The public demo stays read-only because admin is disabled there.
 
 ![Rime control room](docs/images/control-room.png)
 
 | Live invocation logs | Invocation ledger |
 |---|---|
 | ![Live invocation logs](docs/images/live-logs.png) | ![Invocation ledger](docs/images/invocation-ledger.png) |
-| **Mobile layout** | |
-| ![Rime on mobile](docs/images/control-room-mobile.png) | |
+| **Mobile layout** | **Read-only demo banner** |
+| ![Rime on mobile](docs/images/control-room-mobile.png) | ![Read-only demo banner](docs/images/control-room-demo-banner.png) |
+| **Admin deploy form** | |
+| ![Admin deploy form](docs/images/control-room-deploy.png) | |
 
 ## What it does
 
@@ -84,6 +88,8 @@ curl -X POST http://127.0.0.1:16000/v1/functions/hello/invoke \
 ```
 
 For your own function, put `handler.py` in a directory and run `rime deploy <name>` there — `--code` defaults to `./handler.py`. Use `rime up --no-build` to restart without rebuilding, and `rime down` to stop the stack (`rime down --volumes` also deletes functions, schedules and history). Run `rime doctor` to check the controller URL, health, token, workers and function count.
+
+Prefer the browser? On an admin-enabled controller, sign in with the admin token, open **Deploy**, paste a `handler.py` or an OCI image reference, optionally tick **Public invoke**, and deploy. The new function appears under **Functions** and can be run from the **Invoke** console. Advanced fields cover timeout, idle TTL, memory, CPU and stateful mode; GPU, environment variables and custom concurrency remain CLI/API options.
 
 ### The seeded functions
 
@@ -275,12 +281,12 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **344 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI plus easy-mode onboarding (`rime up`/`down` with injected Docker fakes, `.env` resolution and repair, `doctor`, functions and schedules), useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
+- **345 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI plus easy-mode onboarding (`rime up`/`down` with injected Docker fakes, `.env` resolution and repair, `doctor`, functions and schedules), the admin-only browser deploy form and read-only demo banner, useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed stateful persistence (count 1 → 2 with the then-seeded placeholder), logs and idle scale-to-zero.
 - CI runs the unit + coverage gate, the real-Docker tests, builds/pushes three GHCR images, then deploys to the VPS on main with HTTP and HTTPS smoke tests.
-- Browser checks cover public, admin, read-only-demo and locked modes, wrong/correct admin sign-in, live invoke + SSE logs, restricted details and views from 390 px to 1440 px without document-level horizontal overflow. UI assets and fonts are local; no CDN requests.
+- Browser checks cover public, admin, read-only-demo and locked modes, wrong/correct admin sign-in, the read-only demo banner, deploying a Python function through the admin Deploy form, live invoke + SSE logs, restricted details and views from 390 px to 1440 px without document-level horizontal overflow. UI assets and fonts are local; no CDN requests.
 
 Current CI status: [![CI/CD](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/pmipheta/rime-faas/actions/workflows/ci.yml).
 

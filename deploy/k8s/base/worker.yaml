@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rime-worker
+  namespace: rime
+  labels:
+    app.kubernetes.io/name: rime
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rime
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rime
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: rime-worker
+      containers:
+        - name: worker
+          image: ghcr.io/pmipheta/rime-faas-worker:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: RIME_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: rime-secrets
+                  key: RIME_WORKER_TOKEN
+            - name: RIME_CONTROL_URL
+              value: http://rime-controller:8000
+            - name: RIME_RUNTIME
+              value: kubernetes
+            - name: RIME_K8S_NAMESPACE
+              value: rime
+            - name: RIME_STATE_DOMAIN
+              value: k8s
+            - name: RIME_MAX_SLOTS
+              value: "3"
+            - name: RIME_GPU_COUNT
+              value: "0"
+            - name: RIME_K8S_IMAGE_PULL_POLICY
+              value: IfNotPresent
+            - name: RIME_K8S_STATE_SIZE
+              value: 1Gi
+            - name: RIME_CODE_RUNTIME_IMAGE
+              value: ghcr.io/pmipheta/rime-runtime-python:latest
+            - name: RIME_STARTUP_TIMEOUT_SECONDS
+              value: "60"
+            - name: RIME_POLL_INTERVAL
+              value: "0.25"
+            - name: RIME_LOG_POLL_INTERVAL
+              value: "0.5"
+            - name: RIME_IDLE_CHECK_INTERVAL
+              value: "1"
+            - name: RIME_LOG_LEVEL
+              value: INFO
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

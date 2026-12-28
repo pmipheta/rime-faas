@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rime
+  labels:
+    app.kubernetes.io/name: rime
+    app.kubernetes.io/part-of: rime

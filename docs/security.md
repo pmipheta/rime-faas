@@ -23,7 +23,7 @@ The dashboard's admin sign-in validates the token through `/v1/auth`, stores it 
 
 - Admin API disabled; no admin credentials exist on the server for the demo.
 - Only pre-registered functions are public; anyone can invoke them and read their results/logs, so those functions must not hold secrets or perform sensitive actions.
-- The demo's counter is intentionally stateful and visible; its state is not confidential.
+- The demo's `short-links` registry is intentionally stateful and public; stored mappings are visible and not confidential.
 - The worker has access to the host Docker socket. The container boundary is the isolation boundary, so arbitrary admin-created functions would be equivalent to code execution with worker privileges. That is why the public demo has admin disabled and why only audited demo functions are enabled.
 - The VPS worker token lives only in `/home/deployer/rime-faas/.env` (mode 600). It is not in Git. The compose file hardcodes `RIME_ADMIN_DISABLED=true` and public read for the demo.
 

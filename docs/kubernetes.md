@@ -96,6 +96,8 @@ On Docker Desktop Kubernetes v1.36.1 (single node, `img` images):
 - stateful `counter` wrote a durable PVC; a second warm invoke returned `{"count": 2}`
 - after the 20-second idle TTL, worker reaper removed all function Pods and the API reported replicas back to 0
 
+The demo catalog has since moved to `cron-next`, `markdown` and `short-links`. This verification used the earlier seeded `hello` and `counter` placeholders; the current stateful `short-links` function uses the same Pod/PVC path.
+
 The worker Deployment restarted once during the first rollout because the controller wasn't ready yet; it recovered on the next attempt. Add an init wait or startup probe in environments where that matters.
 
 ## Cleanup

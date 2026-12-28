@@ -52,7 +52,7 @@ The burst starts with one warm container and scales to the configured limit. The
 
 ## Kubernetes
 
-The local Docker Desktop Kubernetes v1.36 cluster was tested manually with the checked-in manifests: function Pods cold and warm started, the `counter` function persisted state across PVC-backed invocations (count 1 → 2), and all function Pods/replicas were removed after the 20 s idle TTL. See [kubernetes.md](kubernetes.md) for commands and details. No GPU hardware was available, so no GPU performance is claimed.
+The local Docker Desktop Kubernetes v1.36 cluster was tested manually with the checked-in manifests: function Pods cold and warm started, the then-seeded stateful function persisted across PVC-backed invocations (count 1 → 2), and all function Pods/replicas were removed after the 20 s idle TTL. The demo catalog now uses `short-links` for stateful persistence. See [kubernetes.md](kubernetes.md) for commands and details. No GPU hardware was available, so no GPU performance is claimed.
 
 ## Reproduce
 

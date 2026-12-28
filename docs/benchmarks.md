@@ -30,7 +30,7 @@ All five samples had `cold_start=true`. The benchmark waits for a fresh heartbea
 | Handler `run_ms` | 5.3 ms | 6.7 ms |
 | Client round trip | 211.7 ms | 236.8 ms |
 
-All 30 used the same warm container (`cold_start=false`). `total_ms` includes worker pickup, logs upload/completion, and the controller's 50 ms sync polling cadence; `run_ms` is the handler HTTP call inside the worker. The engine polls for work every `0.2 s by default, which dominates the warm server number on this local setup.
+All 30 used the same warm container (`cold_start=false`). `total_ms` includes worker pickup, logs upload/completion, and the controller's 50 ms sync polling cadence; `run_ms` is the handler HTTP call inside the worker. The engine polls for work every `0.2` s by default, which dominates the warm server number on this local setup.
 
 ### Burst at the concurrency limit (40 asynchronous invocations, `max_concurrency=4`)
 

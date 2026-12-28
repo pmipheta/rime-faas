@@ -30,7 +30,7 @@ Rime separates the control plane from execution. A small durable controller owns
 - ```rime_faas.api:create_app``` is the FastAPI factory. It serves the REST API, the static dashboard at `/ui/`, OpenAPI docs at `/docs` and Prometheus text metrics at `/metrics`.
 - `RimeService` in `rime_faas/service.py` owns every business rule and is the only code that writes to SQLite. One serialized connection with `BEGIN IMMEDIATE` write transactions keeps invariants atomic even when requests race. WAL mode still lets a backup process read.
 - The ledger stores functions, immutable versions, invocations, logs, workers and lease state. Times are epoch seconds; the API converts them to ISO-8601 UTC.
-- The background reaper expires leases even when no worker is polling. Lease requests also reap before selecting work.
+- The background reaper expires leases and invocation deadlines even when no worker is polling. Lease, heartbeat and deregister requests also reap before acting.
 
 ## Function versions
 
@@ -47,11 +47,11 @@ Each version holds its runtime (`python` or `image`), source/image reference, so
 `queued` → `running` → `succeeded` | `failed` | `timed_out`, with `running` → `queued` when a lease expires before the attempt budget is exhausted.
 
 1. The API validates the event (at most 1 MB compact JSON), checks authorization and public rate limits, then inserts a `queued` invocation. An `Idempotency-Key` is unique per function; a replay returns the original invocation and payload.
-2. A worker requests a lease with its free-slot count. In one transaction the controller reaps expired leases, selects FIFO queued jobs eligible for that worker, checks global per-function concurrency, increments the attempt, assigns a random `lease_token`, sets a deadline on first start and commits.
-3. The worker acquires or starts a compatible warm instance for `(function_id, version_id)` and posts `{"event": ..., "context": ...}` to its HTTP endpoint. It heartbeats independently of that HTTP call, so long jobs keep their lease.
-4. Logs are uploaded as they appear and replaced with a complete final slice before completion.
-5. Completion must carry the current worker's `lease_token`. The controller accepts it only while the invocation is `running` and the token matches. A stale worker gets `409 lease_lost` and must stop its container.
-6. On success the instance returns to the warm pool. On failure, timeout, lease loss or worker shutdown it is removed.
+2. A worker requests a lease with its free-slot count. In one transaction the controller reaps expired leases and deadlines, selects queued jobs eligible for that worker, checks global per-function concurrency and total GPU demand already reserved on that worker, increments the attempt, assigns a random `lease_token`, sets the deadline on first start and commits. Each job carries `remaining_seconds`, never a fresh timeout.
+3. The worker acquires or starts a compatible warm instance for `(function_id, version_id)` and posts `{"event": ..., "context": ...}` to its HTTP endpoint, timing the attempt against `remaining_seconds`. It heartbeats independently of that HTTP call, so long jobs keep their lease while they still have budget.
+4. Logs are uploaded as they appear with append-only calls and stable autoincrement ids. Before completion the worker reads once more and appends only the missing suffix; it never replaces existing rows.
+5. Completion must carry the current worker's `lease_token`. The controller accepts it only while the invocation is `running`, the token matches, and the deadline has not passed. A stale or late worker gets `409 lease_lost`; if the deadline passed, the timeout is committed first and the instance is stopped.
+6. On success a CPU instance returns to the warm pool; a GPU-requesting instance is removed. On failure, timeout, lease loss or worker shutdown the instance is removed too.
 
 ### Synchronous and asynchronous calls
 
@@ -61,9 +61,10 @@ Each version holds its runtime (`python` or `image`), source/image reference, so
 
 ### Leases and fencing
 
-- Every lease sets `lease_expires_at = now + RIME_LEASE_SECONDS` and `deadline_at = now + timeout_seconds` on the first attempt.
-- Heartbeats extend the lease for all running invocations owned by that worker.
-- An expired lease is requeued while attempts remain; if the invocation deadline has passed it becomes `timed_out`; after `RIME_MAX_ATTEMPTS` (3 by default) without a successful owner it becomes `failed`.
+- The first attempt sets `deadline_at = now + timeout_seconds` and `lease_expires_at = now + RIME_LEASE_SECONDS`. Retries keep the original `deadline_at`; the lease response includes `remaining_seconds`, and the worker times that attempt against only the remaining budget.
+- Heartbeats reap deadlines and expired leases first, then extend only still-running invocations owned by that worker. `lease_expires_at` is capped at `deadline_at`. A heartbeat cannot resurrect expired work or extend the total timeout.
+- A running invocation past `deadline_at` becomes `timed_out` even if its lease token is otherwise valid. Lease, heartbeat, log and completion paths all enforce this; a late completion or log call gets `409 lease_lost` after the timeout is committed.
+- An expired lease is requeued while attempts remain and budget is left; if the invocation deadline has passed it becomes `timed_out`; after `RIME_MAX_ATTEMPTS` (3 by default) without a successful owner it becomes `failed`.
 - Worker deregistration requeues its running invitations immediately. An ungraceful worker death is recovered by the reaper.
 - Delivery is at-least-once. A worker can have started a request and then lost its lease; the second worker runs the same invocation. Tokens fence stale completions, not duplicate side effects.
 
@@ -72,8 +73,8 @@ Each version holds its runtime (`python` or `image`), source/image reference, so
 - A worker can lease up to its free slot count (default 4). Each container serves one in-flight request at a time.
 - Sequential work for the same version reuses an idle container (`cold_start=false`, `startup_ms=0`). Concurrent work starts extra containers until the function's `max_concurrency` or the worker's slots are exhausted.
 - The worker idles out containers after the version's `idle_ttl_seconds`. A normal idle state is zero replicas. Workers include their current instances in every heartbeat so the controller and dashboard can show warm replicas.
-- Container stdout/stderr are captured per container. The worker polls logs from the container's start timestamp for that invocation, appends new lines live and finally replaces the log set with the complete slice before completion.
-- Logs are capped at 2,000 lines and 256 KiB; a system line marks truncation. If a worker dies before its final upload, the last tail can be lost; logs already uploaded remain.
+- Container stdout/stderr are captured per container. The worker polls logs from the container's start timestamp and appends new lines live; before completion it reads once more and appends only the missing suffix. Rows are never deleted or replaced, so autoincrement ids stay stable for SSE/CLI readers.
+- Logs are capped at 2,000 lines and 256 KiB; a system line marks truncation. A failed log read leaves already uploaded logs intact and still lets the invocation complete; if a worker dies before its final upload, the last tail can be lost.
 
 ## Stateful functions
 
@@ -90,6 +91,8 @@ Set `gpu=N` on a version and `RIME_GPU_COUNT` on workers. A job only leases to a
 
 - Docker: `DeviceRequests` for the NVIDIA driver and count N.
 - Kubernetes: limits `nvidia.com/gpu: "N"`; a separate GPU device plugin is required on the cluster.
+
+Lease eligibility sums GPU requests across all already-running invocations assigned to that worker, so two one-GPU jobs cannot both run on a one-GPU worker. A successful GPU-requesting invocation is discarded instead of returned to the warm pool, so the device is not held by an idle instance. CPU versions still get warm reuse.
 
 No NVIDIA GPU was available in the build environment, so GPU request construction and lease eligibility are automated-tested but **not hardware-validated**.
 
@@ -124,7 +127,7 @@ Workers are stateless processes/containers that can be scaled horizontally. Conf
 - `RIME_MAX_SLOTS`, `RIME_GPU_COUNT`, `RIME_STATE_DOMAIN`
 - `RIME_CODE_RUNTIME_IMAGE`, plus runtime-specific settings
 
-Each worker registers labels/capabilities, heartbeats, polls with a constant short interval, leases work, and reports completion. Startup removes pods/containers left by its own previous worker id. A worker that dies mid-job is handled by lease expiry.
+Each worker registers labels/capabilities, heartbeats, polls with a constant short interval, leases work, and reports completion. Its reaper loop stops idle instances and retries any container/Pod stop that failed instead of dropping the reference. Startup removes pods/containers left by its own previous worker id. A worker that dies mid-job is handled by lease expiry; stale instances from a permanently gone worker id need that startup cleanup or manual removal.
 
 ## Data visibility and auth
 

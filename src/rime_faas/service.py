@@ -412,14 +412,20 @@ class RimeService:
             worker = await tx.fetchone("SELECT id FROM workers WHERE id = ?", (worker_id,))
             if worker is None:
                 raise NotFoundError(f"worker {worker_id!r} is not registered")
+            # A heartbeat is not a way to keep expired work alive. Reap first,
+            # then only extend leases that are still running and owned.
+            await self._reap_in_tx(tx, timestamp)
             await tx.execute(
                 "UPDATE workers SET instances_json = ?, last_heartbeat_at = ? WHERE id = ?",
                 (instances_json, timestamp, worker_id),
             )
+            new_expiry = timestamp + self.settings.lease_seconds
             await tx.execute(
-                "UPDATE invocations SET lease_expires_at = ?, updated_at = ? "
+                "UPDATE invocations SET lease_expires_at = CASE "
+                "WHEN deadline_at IS NOT NULL AND deadline_at < ? THEN deadline_at ELSE ? END, "
+                "updated_at = ? "
                 "WHERE worker_id = ? AND status = 'running'",
-                (timestamp + self.settings.lease_seconds, timestamp, worker_id),
+                (new_expiry, new_expiry, timestamp, worker_id),
             )
             owned = await tx.fetchall(
                 "SELECT id FROM invocations WHERE worker_id = ? AND status = 'running' "
@@ -437,6 +443,17 @@ class RimeService:
             (invocation_id, now, line[:4000]),
         )
 
+    async def _timeout_running_tx(
+        self, tx: Any, row: dict[str, Any], now: float, log_line: str
+    ) -> None:
+        await tx.execute(
+            "UPDATE invocations SET status = 'timed_out', error = ?, finished_at = ?, "
+            "worker_id = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = ? "
+            "WHERE id = ? AND status = 'running'",
+            ("invocation timed out", now, now, row["id"]),
+        )
+        await self._append_system_log_tx(tx, row["id"], now, log_line)
+
     async def _expire_lease_tx(self, tx: Any, row: dict[str, Any], now: float, reason: str) -> str:
         invocation_id = row["id"]
         worker_id = row["worker_id"]
@@ -444,15 +461,9 @@ class RimeService:
         attempts = row["attempts"]
         max_attempts = row["max_attempts"]
         if deadline is not None and deadline <= now:
-            await tx.execute(
-                "UPDATE invocations SET status = 'timed_out', error = ?, finished_at = ?, "
-                "worker_id = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = ? "
-                "WHERE id = ? AND status = 'running'",
-                ("invocation timed out", now, now, invocation_id),
-            )
-            await self._append_system_log_tx(
+            await self._timeout_running_tx(
                 tx,
-                invocation_id,
+                row,
                 now,
                 f"{reason} on worker {worker_id}; invocation timed out",
             )
@@ -488,6 +499,22 @@ class RimeService:
 
     async def _reap_in_tx(self, tx: Any, now: float) -> int:
         count = 0
+        # A running invocation has a total wall-clock budget. Enforce it even
+        # while its lease is still valid: extending the lease must never extend
+        # the invocation deadline.
+        overdue = await tx.fetchall(
+            "SELECT * FROM invocations WHERE status = 'running' "
+            "AND deadline_at IS NOT NULL AND deadline_at <= ?",
+            (now,),
+        )
+        for row in overdue:
+            await self._timeout_running_tx(
+                tx,
+                row,
+                now,
+                f"invocation deadline reached on worker {row['worker_id']}; timed out",
+            )
+            count += 1
         running = await tx.fetchall(
             "SELECT * FROM invocations WHERE status = 'running' "
             "AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
@@ -565,6 +592,13 @@ class RimeService:
                 "WHERE status = 'running' GROUP BY function_id"
             )
             running_counts = {row["function_id"]: row["n"] for row in running_rows}
+            gpu_rows = await tx.fetchall(
+                "SELECT COALESCE(SUM(v.gpu), 0) AS n FROM invocations i "
+                "JOIN function_versions v ON v.id = i.version_id "
+                "WHERE i.worker_id = ? AND i.status = 'running'",
+                (worker_id,),
+            )
+            gpu_reserved = int(gpu_rows[0]["n"]) if gpu_rows else 0
             conditions = ["i.status = 'queued'", "v.gpu <= ?"]
             params: list[Any] = [worker["gpu_count"]]
             if worker["state_domain"] is None:
@@ -597,6 +631,8 @@ class RimeService:
                     continue
                 if row["deadline_at"] is not None and row["deadline_at"] <= timestamp:
                     continue
+                if gpu_reserved + int(row["gpu"]) > int(worker["gpu_count"]):
+                    continue
                 lease_token = secrets.token_urlsafe(24)
                 attempt = row["attempts"] + 1
                 deadline_at = (
@@ -622,6 +658,7 @@ class RimeService:
                     ),
                 )
                 running_counts[function_id] = running_counts.get(function_id, 0) + 1
+                gpu_reserved += int(row["gpu"])
                 jobs.append(
                     {
                         "invocation_id": row["id"],
@@ -629,6 +666,7 @@ class RimeService:
                         "attempt": attempt,
                         "payload": json.loads(row["payload_json"]),
                         "deadline_at": deadline_at,
+                        "remaining_seconds": max(0.0, deadline_at - timestamp),
                         "queued_at": row["queued_at"],
                         "idempotency_key": row["idempotency_key"],
                         "function": {
@@ -728,9 +766,11 @@ class RimeService:
                 raise InvalidError("log entry line must be a string")
             clean.append((float(ts), stream, line))
         timestamp = self._now() if now is None else now
+        timed_out = False
+        inserted = 0
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
-                "SELECT id, status, lease_token FROM invocations WHERE id = ?",
+                "SELECT id, status, lease_token, deadline_at FROM invocations WHERE id = ?",
                 (invocation_id,),
             )
             if row is None:
@@ -741,48 +781,62 @@ class RimeService:
                 or not tokens_match(lease_token, row["lease_token"] or "")
             ):
                 raise LeaseLostError()
-            if replace:
-                await tx.execute(
-                    "DELETE FROM invocation_logs WHERE invocation_id = ?", (invocation_id,)
+            if row["deadline_at"] is not None and row["deadline_at"] <= timestamp:
+                await self._timeout_running_tx(
+                    tx,
+                    row,
+                    timestamp,
+                    "invocation deadline passed while recording logs; timed out",
                 )
-            stats = await tx.fetchone(
-                "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(line AS BLOB))), 0) AS bytes "
-                "FROM invocation_logs WHERE invocation_id = ?",
-                (invocation_id,),
-            )
-            used_lines = int(stats["n"]) if stats is not None else 0
-            used_bytes = int(stats["bytes"]) if stats is not None else 0
-            inserted = 0
-            truncated = False
-            for ts, stream, line in clean:
-                size = len(line.encode("utf-8"))
-                if (
-                    used_lines >= self.settings.max_log_lines
-                    or used_bytes + size > self.settings.max_log_bytes
-                ):
-                    truncated = True
-                    break
-                await tx.execute(
-                    "INSERT INTO invocation_logs(invocation_id, ts, stream, line) "
-                    "VALUES (?, ?, ?, ?)",
-                    (invocation_id, ts, stream, line),
-                )
-                inserted += 1
-                used_lines += 1
-                used_bytes += size
-            if truncated:
-                last = await tx.fetchone(
-                    "SELECT stream, line FROM invocation_logs WHERE invocation_id = ? "
-                    "ORDER BY id DESC LIMIT 1",
+                timed_out = True
+            else:
+                if replace:
+                    await tx.execute(
+                        "DELETE FROM invocation_logs WHERE invocation_id = ?", (invocation_id,)
+                    )
+                stats = await tx.fetchone(
+                    "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(CAST(line AS BLOB))), 0) AS bytes "
+                    "FROM invocation_logs WHERE invocation_id = ?",
                     (invocation_id,),
                 )
-                if last is None or last["stream"] != "system" or last["line"] != "[logs truncated]":
+                used_lines = int(stats["n"]) if stats is not None else 0
+                used_bytes = int(stats["bytes"]) if stats is not None else 0
+                truncated = False
+                for ts, stream, line in clean:
+                    size = len(line.encode("utf-8"))
+                    if (
+                        used_lines >= self.settings.max_log_lines
+                        or used_bytes + size > self.settings.max_log_bytes
+                    ):
+                        truncated = True
+                        break
                     await tx.execute(
                         "INSERT INTO invocation_logs(invocation_id, ts, stream, line) "
-                        "VALUES (?, ?, 'system', '[logs truncated]')",
-                        (invocation_id, timestamp),
+                        "VALUES (?, ?, ?, ?)",
+                        (invocation_id, ts, stream, line),
                     )
-            return inserted
+                    inserted += 1
+                    used_lines += 1
+                    used_bytes += size
+                if truncated:
+                    last = await tx.fetchone(
+                        "SELECT stream, line FROM invocation_logs WHERE invocation_id = ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (invocation_id,),
+                    )
+                    if (
+                        last is None
+                        or last["stream"] != "system"
+                        or last["line"] != "[logs truncated]"
+                    ):
+                        await tx.execute(
+                            "INSERT INTO invocation_logs(invocation_id, ts, stream, line) "
+                            "VALUES (?, ?, 'system', '[logs truncated]')",
+                            (invocation_id, timestamp),
+                        )
+        if timed_out:
+            raise LeaseLostError()
+        return inserted
 
     async def get_logs(self, invocation_id: str, after_id: int = 0) -> list[dict[str, Any]]:
         if isinstance(after_id, bool) or not isinstance(after_id, int) or after_id < 0:
@@ -844,6 +898,8 @@ class RimeService:
         startup = validate_metric("startup_ms", startup_ms)
         run = validate_metric("run_ms", run_ms)
         timestamp = self._now() if now is None else now
+        timed_out = False
+        completed: dict[str, Any] | None = None
         async with self.db.transaction() as tx:
             row = await tx.fetchone("SELECT * FROM invocations WHERE id = ?", (invocation_id,))
             if row is None:
@@ -854,28 +910,42 @@ class RimeService:
                 or not tokens_match(lease_token, row["lease_token"] or "")
             ):
                 raise LeaseLostError()
-            started_at = row["started_at"] if row["started_at"] is not None else timestamp
-            queue_ms = round(max(0.0, (started_at - row["queued_at"]) * 1000.0), 3)
-            await tx.execute(
-                "UPDATE invocations SET status = ?, result_json = ?, error = ?, "
-                "finished_at = ?, cold_start = ?, queue_ms = ?, startup_ms = ?, run_ms = ?, "
-                "lease_token = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?",
-                (
-                    status,
-                    result_json,
-                    error_value,
+            if row["deadline_at"] is not None and row["deadline_at"] <= timestamp:
+                await self._timeout_running_tx(
+                    tx,
+                    row,
                     timestamp,
-                    None if cold_start is None else int(cold_start),
-                    queue_ms,
-                    startup,
-                    run,
-                    timestamp,
-                    invocation_id,
-                ),
-            )
-            completed = await tx.fetchone(_INVOCATION_SELECT + " WHERE i.id = ?", (invocation_id,))
-            assert completed is not None
-            return completed
+                    "invocation deadline passed before completion; timed out",
+                )
+                timed_out = True
+            else:
+                started_at = row["started_at"] if row["started_at"] is not None else timestamp
+                queue_ms = round(max(0.0, (started_at - row["queued_at"]) * 1000.0), 3)
+                await tx.execute(
+                    "UPDATE invocations SET status = ?, result_json = ?, error = ?, "
+                    "finished_at = ?, cold_start = ?, queue_ms = ?, startup_ms = ?, run_ms = ?, "
+                    "lease_token = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?",
+                    (
+                        status,
+                        result_json,
+                        error_value,
+                        timestamp,
+                        None if cold_start is None else int(cold_start),
+                        queue_ms,
+                        startup,
+                        run,
+                        timestamp,
+                        invocation_id,
+                    ),
+                )
+                completed = await tx.fetchone(
+                    _INVOCATION_SELECT + " WHERE i.id = ?", (invocation_id,)
+                )
+                assert completed is not None
+        if timed_out:
+            raise LeaseLostError()
+        assert completed is not None
+        return completed
 
     async def get_workers(self, *, now: float | None = None) -> list[dict[str, Any]]:
         timestamp = self._now() if now is None else now

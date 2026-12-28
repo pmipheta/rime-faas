@@ -274,6 +274,58 @@ async def test_invoke_unknown_function_and_body_errors(tmp_path):
         assert len(listing.json()["items"]) == 1
 
 
+async def test_invoke_rejects_oversized_content_length_without_reading_body(tmp_path):
+    async with running_app(tmp_path, RIME_PUBLIC_READ="true", RIME_MAX_PAYLOAD_BYTES="20") as (
+        client,
+        app,
+    ):
+        await publish(client, "hello", public_invoke=True)
+        pulled = 0
+
+        async def chunks():
+            nonlocal pulled
+            for _ in range(8):
+                pulled += 1
+                yield b"x" * 16
+
+        response = await client.post(
+            "/v1/functions/hello/invoke",
+            content=chunks(),
+            headers={
+                "Content-Type": "application/json",
+                "Content-Length": "128",
+                "X-Rime-Async": "true",
+            },
+        )
+        assert response.status_code == 413
+        assert response.json()["code"] == "payload_too_large"
+        assert pulled == 0
+
+
+async def test_invoke_stops_reading_chunked_body_once_it_exceeds_limit(tmp_path):
+    async with running_app(tmp_path, RIME_PUBLIC_READ="true", RIME_MAX_PAYLOAD_BYTES="20") as (
+        client,
+        app,
+    ):
+        await publish(client, "hello", public_invoke=True)
+        pulled = 0
+
+        async def chunks():
+            nonlocal pulled
+            for _ in range(100):
+                pulled += 1
+                yield b"x" * 8
+
+        response = await client.post(
+            "/v1/functions/hello/invoke",
+            content=chunks(),
+            headers={"Content-Type": "application/json", "X-Rime-Async": "true"},
+        )
+        assert response.status_code == 413
+        assert response.json()["code"] == "payload_too_large"
+        assert pulled <= 3
+
+
 async def test_invoke_idempotency_replay_via_headers(tmp_path):
     async with running_app(tmp_path, RIME_PUBLIC_READ="true") as (client, app):
         await publish(client, "hello")

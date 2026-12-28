@@ -441,15 +441,26 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
                     code="rate_limited",
                     headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
                 )
-        raw = await request.body()
-        if len(raw) > settings.max_payload_bytes:
-            raise PayloadTooLargeError(
-                f"request body exceeds the {settings.max_payload_bytes}-byte limit"
-            )
+        limit = settings.max_payload_bytes
+        declared_length = request.headers.get("content-length")
+        if declared_length is not None:
+            try:
+                declared = int(declared_length)
+            except ValueError:
+                declared = 0
+            if declared > limit:
+                raise PayloadTooLargeError(f"request body exceeds the {limit}-byte limit")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > limit:
+                raise PayloadTooLargeError(f"request body exceeds the {limit}-byte limit")
+            raw.extend(chunk)
+        if len(raw) > limit:
+            raise PayloadTooLargeError(f"request body exceeds the {limit}-byte limit")
         payload: Any = {}
         if raw.strip():
             try:
-                payload = json.loads(raw)
+                payload = json.loads(bytes(raw))
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise ServiceError(
                     "Request body must be valid JSON",

@@ -430,3 +430,44 @@ async def test_runtime_removes_container_when_cancelled_during_startup() -> None
         await task
     assert client.containers.containers["cid1"].removed == [True]
     await runtime.close()
+
+
+async def test_runtime_propagates_log_read_errors() -> None:
+    client = FakeDockerClient()
+    runtime = DockerRuntime(
+        runtime_image="rime/runtime-python:local",
+        client=client,
+        startup_timeout=0.5,
+        poll_interval=0.01,
+        health_checker=lambda url: _true(url),
+    )
+    instance = await runtime.create_instance(make_spec(), "worker-a")
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("logs unavailable")
+
+    client.api.logs = unavailable
+    with pytest.raises(RuntimeError, match="logs unavailable"):
+        await instance.logs_since(0.0)
+    await instance.stop()
+    await runtime.close()
+
+
+async def test_runtime_stop_propagates_container_removal_errors() -> None:
+    client = FakeDockerClient()
+    runtime = DockerRuntime(
+        runtime_image="rime/runtime-python:local",
+        client=client,
+        startup_timeout=0.5,
+        poll_interval=0.01,
+        health_checker=lambda url: _true(url),
+    )
+    instance = await runtime.create_instance(make_spec(), "worker-a")
+
+    def busy(force=False):
+        raise RuntimeError("docker daemon temporarily unavailable")
+
+    client.containers.containers["cid1"].remove = busy
+    with pytest.raises(RuntimeError, match="temporarily unavailable"):
+        await instance.stop()
+    await runtime.close()

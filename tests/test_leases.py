@@ -487,6 +487,96 @@ async def test_heartbeat_extends_only_owned_leases_and_updates_worker(db, tmp_pa
     assert json.loads(worker["instances_json"]) == instances
 
 
+async def test_heartbeat_reaps_expired_lease_instead_of_extending_it(db, tmp_path):
+    clock = Clock()
+    service = make_service(db, tmp_path, clock)
+    await publish(service, "hello", timeout_seconds=30)
+    await register(service, "worker-a")
+    created = await service.create_invocation("hello", {})
+    first = (await service.lease_jobs("worker-a", 1))[0]
+    assert first["remaining_seconds"] == pytest.approx(30.0)
+
+    clock.now = 1005.1
+    result = await service.heartbeat_worker("worker-a", [])
+    assert result["owned_invocations"] == []
+    row = await service.get_invocation(created["id"])
+    assert row["status"] == "queued"
+    assert row["attempts"] == 1
+    assert row["worker_id"] is None
+    assert row["lease_token"] is None
+    assert row["lease_expires_at"] is None
+
+    second = (await service.lease_jobs("worker-a", 1))[0]
+    assert second["attempt"] == 2
+    assert second["deadline_at"] == 1030.0
+    assert second["remaining_seconds"] == pytest.approx(24.9)
+
+
+async def test_heartbeat_marks_overdue_invocation_timed_out_even_with_valid_lease(db, tmp_path):
+    clock = Clock()
+    service = make_service(db, tmp_path, clock)
+    await publish(service, "hello", timeout_seconds=3)
+    await register(service, "worker-a")
+    created = await service.create_invocation("hello", {})
+    await service.lease_jobs("worker-a", 1)
+
+    clock.now = 1003.1
+    result = await service.heartbeat_worker("worker-a", [])
+    assert result["owned_invocations"] == []
+    row = await service.get_invocation(created["id"])
+    assert row["status"] == "timed_out"
+    assert row["finished_at"] == 1003.1
+    assert "timed out" in row["error"]
+    assert row["worker_id"] is None
+    assert row["lease_token"] is None
+
+
+async def test_lease_after_retry_reports_shrinking_remaining_budget(db, tmp_path):
+    clock = Clock()
+    service = make_service(db, tmp_path, clock, RIME_MAX_ATTEMPTS="5")
+    await publish(service, "hello", timeout_seconds=30)
+    await register(service, "worker-a")
+    created = await service.create_invocation("hello", {})
+    first = (await service.lease_jobs("worker-a", 1))[0]
+    assert first["invocation_id"] == created["id"]
+    assert first["remaining_seconds"] == pytest.approx(30.0)
+
+    clock.now = 1005.1
+    assert await service.reap_expired_leases() == 1
+    second = (await service.lease_jobs("worker-a", 1))[0]
+    assert second["attempt"] == 2
+    assert second["deadline_at"] == 1030.0
+    assert second["remaining_seconds"] == pytest.approx(24.9)
+
+
+async def test_gpu_capacity_is_reserved_across_running_invocations(db, tmp_path):
+    clock = Clock()
+    service = make_service(db, tmp_path, clock)
+    await publish(service, "gpu-a", gpu=1)
+    await publish(service, "gpu-b", gpu=1)
+    await publish(service, "cpu", gpu=0)
+    await register(service, "gpu-worker", gpu_count=1, max_slots=4)
+    await register(service, "cpu-worker", gpu_count=0, max_slots=4)
+    await service.create_invocation("gpu-a", {})
+    await service.create_invocation("gpu-b", {})
+    await service.create_invocation("cpu", {})
+
+    jobs = await service.lease_jobs("gpu-worker", 4)
+    names = [job["function"]["name"] for job in jobs]
+    assert len([name for name in names if name in {"gpu-a", "gpu-b"}]) == 1
+    assert "cpu" in names
+    assert await service.lease_jobs("gpu-worker", 4) == []
+    assert await service.lease_jobs("cpu-worker", 4) == []
+
+    gpu_job = next(job for job in jobs if job["function"]["gpu"] == 1)
+    expected_next = {"gpu-a", "gpu-b"} - {gpu_job["function"]["name"]}
+    await service.complete_invocation(
+        gpu_job["invocation_id"], gpu_job["lease_token"], status="succeeded", result={}
+    )
+    more = await service.lease_jobs("gpu-worker", 4)
+    assert [job["function"]["name"] for job in more] == list(expected_next)
+
+
 async def test_heartbeat_unknown_worker_and_invalid_instances(db, tmp_path):
     service = make_service(db, tmp_path, Clock())
     with pytest.raises(NotFoundError):

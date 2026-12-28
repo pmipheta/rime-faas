@@ -2,6 +2,33 @@
 
 Rime separates the control plane from execution. A small durable controller owns all state and makes every scheduling decision; stateless workers hold warm containers and talk to the controller over HTTP. Nothing in a worker is required for another worker to recover its work.
 
+## The 60-second version
+
+Someone writes a function, deploys it once, and then any caller invokes it:
+
+```mermaid
+flowchart LR
+    Dev["Developer<br/>handler.py or OCI image"] -->|"deploy<br/>PUT /v1/functions/{name}"| C["Rime controller<br/>FastAPI + SQLite WAL ledger"]
+    Caller["Caller<br/>dashboard, CLI, HTTP, cron"] -->|"invoke<br/>POST /v1/functions/{name}/invoke"| C
+    C -->|"HTTP response, result, logs"| Caller
+    W["Worker<br/>warm pool + idle reaper"] -->|"lease job, heartbeat, logs, complete"| C
+    C -->|"lease grant, job spec"| W
+    W -->|"Docker SDK / Kubernetes API"| F["Function container<br/>handler(event, context)"]
+```
+
+1. **Deploy stores, it does not run.** `rime deploy` sends the function source (or an image reference) and settings to the controller. The controller writes an immutable version to its ledger; no container starts yet.
+2. **Invoke creates a durable job.** A dashboard click, CLI command, HTTP call, or cron schedule makes the controller insert a `queued` invocation in the same ledger.
+3. **A worker leases the job.** Workers poll the controller over HTTP. A lease has a token, a heartbeat, and a time budget, so only the current owner may report logs or completion.
+4. **The worker runs the function.** For Python code it starts the runtime container, sends the source read-only and mounts it at `/app/function`, then POSTs `{"event": ..., "context": ...}` to the container's `/invoke`. For an OCI image it runs the image directly with the same HTTP contract.
+5. **Results flow back through the controller.** The worker streams stdout/stderr and sends the result with its lease token. The controller stores them, then serves the result, logs, SSE stream, or dashboard view to the caller.
+6. **Idle means zero.** After `idle_ttl_seconds` the worker removes an unused container. Stateful functions keep their `/state` volume; the next call cold-starts a container.
+
+If a worker dies, its lease expires and the reaper requeues the same invocation for another worker while time budget remains. That makes delivery at-least-once: the invocation id is stable across retries, but side-effecting handlers should use `context.request_id` or `context.idempotency_key` to deduplicate.
+
+The sections below expand each component and its failure rules. For a presentation script and likely interview questions, see [the interview guide](interview-guide.md).
+
+## Component map
+
 ```text
                  admin / CLI / dashboard              public visitors
                               |                               |
@@ -27,7 +54,7 @@ Rime separates the control plane from execution. A small durable controller owns
 
 ## Control plane
 
-- ```rime_faas.api:create_app``` is the FastAPI factory. It serves the REST API, the static dashboard at `/ui/`, OpenAPI docs at `/docs` and Prometheus text metrics at `/metrics`.
+- `rime_faas.api:create_app` is the FastAPI factory. It serves the REST API, the static dashboard at `/ui/`, OpenAPI docs at `/docs` and Prometheus text metrics at `/metrics`. The dashboard is read-only for anonymous visitors; after admin sign-in on an admin-enabled controller it reveals an admin-only Deploy form that calls the same publish endpoint as the CLI.
 - `RimeService` in `rime_faas/service.py` owns every business rule and is the only code that writes to SQLite. One serialized connection with `BEGIN IMMEDIATE` write transactions keeps invariants atomic even when requests race. WAL mode still lets a backup process read.
 - The ledger stores functions, immutable versions, invocations, logs, workers, leases and cron schedules (schema version 2). Times are epoch seconds; the API converts them to ISO-8601 UTC.
 - The background reaper expires leases and invocation deadlines even when no worker is polling. Lease, heartbeat and deregister requests also reap before acting. A separate scheduler loop creates invocations for due schedules.

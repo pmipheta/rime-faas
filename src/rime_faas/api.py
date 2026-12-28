@@ -316,6 +316,46 @@ def create_app(settings: Settings | None = None, *, start_reaper: bool = True) -
     async def handle_service_error(request: Request, error: ServiceError) -> JSONResponse:
         return _error_response(error)
 
+    @application.middleware("http")
+    async def guard_privileged_routes(request: Request, call_next):
+        # Authenticate before FastAPI parses/validates a request body so an
+        # unauthenticated caller cannot receive validation details (422) from a
+        # protected endpoint.
+        path = request.url.path
+        if path.startswith("/v1/internal/"):
+            if not tokens_match(
+                parse_bearer(request.headers.get("authorization")), resolved.worker_token
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": "Worker authentication required",
+                        "code": "unauthorized",
+                    },
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        elif request.method in {"PUT", "DELETE"} and path.startswith("/v1/functions/"):
+            if resolved.admin_disabled:
+                return JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": "Admin actions are disabled on this deployment",
+                        "code": "admin_disabled",
+                    },
+                )
+            if not tokens_match(
+                parse_bearer(request.headers.get("authorization")), resolved.admin_token
+            ):
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": "Admin authentication required",
+                        "code": "unauthorized",
+                    },
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+        return await call_next(request)
+
     @application.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}

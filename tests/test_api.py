@@ -416,3 +416,41 @@ async def test_internal_worker_lease_heartbeat_deregister_flow(tmp_path):
         assert len(retry_jobs) == 1
         assert retry_jobs[0]["invocation_id"] == invocation_id
         assert retry_jobs[0]["attempt"] == 2
+
+
+async def test_privileged_routes_authenticate_before_body_validation(tmp_path):
+    async with running_app(tmp_path / "enabled") as (client, app):
+        bad_body = {"runtime": "python", "code": "x = 1\n"}
+        unauthorized = await client.put("/v1/functions/new", json=bad_body)
+        assert unauthorized.status_code == 401
+        assert unauthorized.json()["code"] == "unauthorized"
+        wrong = await client.put("/v1/functions/new", json=bad_body, headers=WORKER_HEADERS)
+        assert wrong.status_code == 401
+        assert (await client.delete("/v1/functions/new")).status_code == 401
+        internal_bad = await client.post("/v1/internal/workers/register", json={"unexpected": True})
+        assert internal_bad.status_code == 401
+        internal_wrong = await client.post(
+            "/v1/internal/workers/register",
+            json={"unexpected": True},
+            headers=ADMIN_HEADERS,
+        )
+        assert internal_wrong.status_code == 401
+        malformed_internal = await client.post(
+            "/v1/internal/jobs/lease",
+            content=b"{not-json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert malformed_internal.status_code == 401
+
+    async with running_app(
+        tmp_path / "disabled",
+        RIME_ADMIN_DISABLED="true",
+        RIME_ADMIN_TOKEN="",
+        RIME_PUBLIC_READ="true",
+    ) as (client, app):
+        denied = await client.put(
+            "/v1/functions/new", json={"runtime": "python", "code": "x = 1\n"}
+        )
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "admin_disabled"
+        assert (await client.delete("/v1/functions/new")).status_code == 403

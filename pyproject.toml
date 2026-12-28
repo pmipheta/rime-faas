@@ -17,6 +17,9 @@ dependencies = [
   "typer>=0.12,<1.0",
 ]
 
+[project.scripts]
+rime-worker = "rime_faas.worker:main"
+
 [project.optional-dependencies]
 k8s = ["kubernetes>=31,<40"]
 dev = [

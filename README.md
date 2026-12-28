@@ -47,28 +47,45 @@ flowchart LR
 
 The controller is the only writer to the ledger. Workers have no shared memory with it and can run on more than one machine. Function containers never see the worker token. Full design: [docs/architecture.md](docs/architecture.md) and the [design specification](docs/superpowers/specs/2026-12-28-rime-faas-design.md).
 
-## Quickstart on Docker Desktop / Docker Engine
+## Quickstart (one command)
 
-Prerequisites: Docker with Compose v2 and Linux containers. Python 3.11+ for the CLI and tests.
+Prerequisites: Docker Desktop / Docker Engine with Compose v2 (Linux containers) and Python 3.11+.
 
 ```bash
 git clone https://github.com/pmipheta/rime-faas.git
 cd rime-faas
 
-# 1. Prepare two different secrets
-cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # put one value in .env for RIME_ADMIN_TOKEN
-python -c "import secrets; print(secrets.token_urlsafe(32))"   # and a different one for RIME_WORKER_TOKEN
+python -m venv .venv
+source .venv/bin/activate             # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"               # or "pip install -e ." for the CLI alone
 
-# 2. The worker launches the Python function runtime image
-docker build -f docker/runtime-python.Dockerfile -t rime-runtime-python:local .
-
-# 3. Start controller + worker; demo functions seed on first start
-docker compose up -d --build
-docker compose ps
+rime up
 ```
 
-Open **http://127.0.0.1:16000/ui/** and sign in with the admin token from your `.env`. The controller owns the only writer connection and seeds `cron-next`, `markdown`, `short-links`, and `site-health` on startup. The dashboard fills in a matching example payload when you select a function. `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
+`rime up` handles the whole first run: it creates `.env` from [.env.example](.env.example) and fills in strong, different admin/worker tokens if they are missing, placeholders, or identical (an existing valid `.env` is left untouched); checks Docker and Compose v2; builds the Python function runtime image; runs `docker compose up -d --build`; and waits for `/healthz` to answer.
+
+Open **http://127.0.0.1:16000/ui/** and sign in with `RIME_ADMIN_TOKEN` from `.env`. The CLI reads that `.env` automatically, so there is no `export` step. The controller owns the only writer connection and seeds `cron-next`, `markdown`, `short-links`, and `site-health` on startup; the dashboard fills in a matching example payload when you select a function.
+
+Deploy and invoke your first function:
+
+```bash
+rime deploy hello --code examples/hello/handler.py --public-invoke
+rime invoke hello --file examples/hello/event.json
+rime logs <invocation-id> --follow
+```
+
+`--file` works in every shell. Inline JSON such as `rime invoke hello --event '{"name":"Ada"}'` works in bash/zsh and PowerShell 7.3+; Windows PowerShell 5.1 strips the inner quotes from native commands, so use `--file` there. Handler and event files may be UTF-8 with or without a BOM (plain UTF-8 is stored).
+
+`rime deploy` prints the function's next command and HTTP URL. With `--public-invoke`, anyone can call it without a token:
+
+```bash
+curl -X POST http://127.0.0.1:16000/v1/functions/hello/invoke \
+  -H 'Content-Type: application/json' -d '{"name":"Ada"}'
+```
+
+For your own function, put `handler.py` in a directory and run `rime deploy <name>` there — `--code` defaults to `./handler.py`. Use `rime up --no-build` to restart without rebuilding, and `rime down` to stop the stack (`rime down --volumes` also deletes functions, schedules and history). Run `rime doctor` to check the controller URL, health, token, workers and function count.
+
+### The seeded functions
 
 The seeded functions are useful utilities, not hello-world placeholders:
 
@@ -83,21 +100,50 @@ The seeded schedule also runs on the live deployment. Its first automatic run af
 
 ![Automatic site-health run in the invocation ledger](docs/images/site-health-run.png)
 
-### Use the CLI
+### CLI reference
+
+Run `rime --help` or `rime <command> --help` for every flag. The controller URL and admin token come from `--url`/`--token`, then `RIME_URL`/`RIME_ADMIN_TOKEN`, then the nearest `.env`, then the default `http://127.0.0.1:16000` (or `RIME_PORT`). With an editable install, the checkout's `.env` is used as a fallback from other directories.
+
+| Command | What it does |
+|---|---|
+| `rime up [--no-build]` | Bootstrap and start the local Docker stack, then wait for health. |
+| `rime down [--volumes]` | Stop the local stack; `--volumes` also wipes its data volume. |
+| `rime doctor` | Show controller URL, health/version, token status, online workers and function count, with hints. |
+| `rime deploy NAME [--code FILE \| --image REF]` | Publish a new immutable version. `--code` defaults to `./handler.py`. |
+| `rime invoke NAME --event JSON` | Invoke sync (waits for the result) or `--async` for a durable invocation id. |
+| `rime logs INVOCATION_ID [--follow]` | Print or follow invocation logs. |
+| `rime functions [--json]` | List deployed functions. |
+| `rime delete NAME --yes` | Delete a function. |
+| `rime schedules [--json]` | List cron schedules and next run times. |
+| `rime schedule FUNC --cron "*/5 * * * *" [--event JSON \| --file FILE] [--disabled]` | Create a UTC cron schedule. |
+| `rime unschedule SCHEDULE_ID --yes` | Remove a schedule. |
+| `rime workers` | List registered workers. |
+| `rime version` | Print the CLI version. |
+
+Examples:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate            # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
-
-export RIME_ADMIN_TOKEN="<your admin token>"   # Windows PowerShell: $env:RIME_ADMIN_TOKEN="..."
 rime invoke cron-next --event '{"expression":"0 9 * * MON-FRI","count":3}'
 rime invoke markdown --event '{"text":"# Hello\n\n**Rime** works."}'
 rime invoke short-links --event '{"action":"create","url":"https://example.com","alias":"docs"}'
-rime logs <invocation-id>
 rime deploy my-handler --code ./handler.py --timeout 60 --idle-ttl 30 --public-invoke
-rime workers
+rime schedule site-health --cron "*/5 * * * *"
+rime schedules
 ```
+
+### Manual Docker Compose setup
+
+If you prefer to drive Docker yourself, copy `.env.example` to `.env`, replace both placeholder tokens, build the runtime image and start Compose:
+
+```bash
+cp .env.example .env
+# edit RIME_ADMIN_TOKEN and RIME_WORKER_TOKEN in .env
+docker build -f docker/runtime-python.Dockerfile -t rime-runtime-python:local .
+docker compose up -d --build
+docker compose ps
+```
+
+The controller is published on `127.0.0.1:${RIME_PORT:-16000}` (default `16000`; set `RIME_PORT` in `.env` to move it). `docker compose logs -f worker` shows the worker's registration line; controller access logs are disabled to keep idle polling quiet.
 
 ### Call the API directly
 
@@ -138,6 +184,16 @@ curl -X PUT http://127.0.0.1:16000/v1/schedules/<schedule-id> \
   -d '{"cron":"0 9 * * MON-FRI","payload":{},"enabled":true}'
 curl -X DELETE -H "Authorization: Bearer $RIME_ADMIN_TOKEN" \
   http://127.0.0.1:16000/v1/schedules/<schedule-id>
+```
+
+Or from the CLI:
+
+```bash
+rime schedule site-health --cron "*/5 * * * *"
+rime schedule markdown --cron "0 9 * * MON-FRI" --event '{"text":"Good morning"}'
+rime schedule markdown --cron "0 9 * * MON-FRI" --file event.json   # Windows PowerShell 5.1-safe
+rime schedules
+rime unschedule <schedule-id> --yes
 ```
 
 Schedules are admin-only; the public demo has admin disabled, so it exposes only the seeded schedule through the invocations it creates. Set `RIME_SCHEDULER_INTERVAL_SECONDS=0` to disable the scheduler loop (default 5 seconds).
@@ -219,7 +275,7 @@ docker build -t rime-example-image:local examples/image-function
 pytest -m integration -v
 ```
 
-- **302 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI, useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
+- **344 unit tests** cover validation, ledger transactions, publishing, idempotency, lease/deadline enforcement across retries and heartbeats, GPU capacity accounting, streaming payload limits, append-only logs, cleanup retries, cron parsing, schedule CRUD/due execution and API auth, logs/completion/SSE, metrics, Docker and Kubernetes runtime adapters, worker warm pools/timeouts/cancellation, CLI plus easy-mode onboarding (`rime up`/`down` with injected Docker fakes, `.env` resolution and repair, `doctor`, functions and schedules), useful demo handlers (cron, Markdown, link registry, site health), legacy demo retirement and the operations-overview UI structure.
 - **4 real-Docker integration tests** start actual function containers and verify cold → warm reuse, per-invocation logs, idle removal, stateful volumes across container replacement, OCI image functions, handler failures and cleanup.
 - **Real chaos check** starts a controller and two real Docker workers, kills the lease owner mid-invocation and asserts the same invocation succeeds on attempt 2.
 - **Real Kubernetes check** on Docker Desktop v1.36: Pod cold/warm execution, PVC-backed stateful persistence (count 1 → 2 with the then-seeded placeholder), logs and idle scale-to-zero.
@@ -239,7 +295,8 @@ src/rime_faas/
   worker.py         lease loop, warm pools, execution, log upload, shutdown
   runtime/          function spec/log types, Docker and Kubernetes backends
   function_server.py  tiny HTTP wrapper used by the Python runtime image
-  cli.py            Typer CLI: deploy, invoke, logs, workers
+  cli.py            Typer CLI: up/down, doctor, deploy, invoke, logs, functions, schedules, workers
+  local.py          local Docker Compose bootstrap, .env generation, image build and health wait
   seed.py           controller-owned demo functions and schedule seeding
   ui/               static dashboard + self-hosted fonts
 runtime/ .. docker/ .. deploy/k8s/{base,local} .. docker-compose*.yml
@@ -247,7 +304,7 @@ examples/ .. scripts/{benchmark,chaos_worker_loss}.py .. tests/{unit,integration
 docs/              architecture, security, Kubernetes, benchmarks, evidence, design docs
 ```
 
-[examples/image-function](examples/image-function) shows the OCI contract. The full design and build plan are under [docs/superpowers](docs/superpowers).
+[examples/hello](examples/hello/handler.py) is the one-command Python quickstart handler; [examples/image-function](examples/image-function) shows the OCI contract. The full design and build plans are under [docs/superpowers](docs/superpowers), including the [easy-mode design](docs/superpowers/specs/2026-12-28-rime-easy-mode-design.md).
 
 ## License
 

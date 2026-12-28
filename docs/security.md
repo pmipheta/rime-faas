@@ -17,7 +17,7 @@ Environment switches:
 - Invocation detail, logs and SSE are readable without auth only for versions with `public_invoke=true`; non-public invocation details require admin. In admin-disabled mode they return `403 details_restricted`.
 - `RIME_ADMIN_DISABLED=true` removes all admin capability, including in the API and UI, regardless of supplied tokens. The public deployment at `rime.srv1971066.hstgr.cloud` uses this setting with `RIME_PUBLIC_READ=true` and only the four seeded public demo functions. Schedule routes are rejected with `403 admin_disabled` before request validation, like the other admin routes.
 
-The dashboard's admin sign-in validates the token through `/v1/auth`, stores it in `sessionStorage` only, and offers a Sign out button. There is no default username/password and no browser Basic Auth prompt. The CLI reads `RIME_ADMIN_TOKEN` from the environment; prefer that to passing `--token` in shell history.
+The dashboard's admin sign-in validates the token through `/v1/auth`, stores it in `sessionStorage` only, and offers a Sign out button. There is no default username/password and no browser Basic Auth prompt. The CLI reads `RIME_ADMIN_TOKEN` from the environment or the nearest project `.env` (falling back to the editable checkout's `.env`); prefer those to passing `--token` in shell history. `.env` is git-ignored; `rime up` generates strong random tokens and never prints them.
 
 ## Public demo posture
 

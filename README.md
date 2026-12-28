@@ -332,4 +332,4 @@ docs/              architecture, admin capabilities, interview guide, security, 
 
 ## License
 
-MIT. Dashboard fonts (IBM Plex Sans, JetBrains Mono) are bundled under the SIL Open Font License; license texts are in [ui/fonts](src/rime_faas/ui/fonts).
+MIT.

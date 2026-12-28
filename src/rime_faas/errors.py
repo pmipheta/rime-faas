@@ -43,5 +43,10 @@ class LeaseLostError(ServiceError):
         super().__init__(message, status_code=409, code="lease_lost")
 
 
+class PayloadTooLargeError(ServiceError):
+    def __init__(self, message: str = "request payload is too large") -> None:
+        super().__init__(message, status_code=413, code="payload_too_large")
+
+
 class MigrationError(RuntimeError):
     pass

@@ -2,17 +2,33 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from rime_faas.db import Database
-from rime_faas.errors import ConflictError, InvalidError, NotFoundError
+from rime_faas.errors import (
+    ConflictError,
+    InvalidError,
+    NotFoundError,
+    PayloadTooLargeError,
+)
 from rime_faas.models import PublishFunctionRequest, validate_function_name
 
 _LATEST_VERSION_SQL = (
     "SELECT * FROM function_versions WHERE function_id = ? ORDER BY version DESC LIMIT 1"
+)
+
+INVOCATION_STATUSES = ("queued", "running", "succeeded", "failed", "timed_out")
+
+_INVOCATION_SELECT = (
+    "SELECT i.*, f.name AS function_name, v.version AS version_number, "
+    "v.runtime AS runtime, v.public_invoke AS public_invoke "
+    "FROM invocations i "
+    "JOIN functions f ON f.id = i.function_id "
+    "JOIN function_versions v ON v.id = i.version_id"
 )
 
 
@@ -155,6 +171,113 @@ class RimeService:
                 "function": function_public(function_row, version_row),
                 "version": version_public(version_row),
             }
+
+    @staticmethod
+    def _normalize_idempotency_key(key: str | None) -> str | None:
+        if key is None or key == "":
+            return None
+        if len(key) > 255 or any(ord(character) < 32 or ord(character) == 127 for character in key):
+            raise InvalidError(
+                "Idempotency-Key must be at most 255 characters without control characters"
+            )
+        return key
+
+    def _encode_payload(self, payload: Any) -> str:
+        if payload is None:
+            payload = {}
+        try:
+            encoded = json.dumps(
+                payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            )
+        except (TypeError, ValueError) as exc:
+            raise InvalidError(f"payload must be JSON-serializable: {exc}") from exc
+        if len(encoded.encode("utf-8")) > self.settings.max_payload_bytes:
+            raise PayloadTooLargeError(
+                f"payload exceeds the {self.settings.max_payload_bytes}-byte limit"
+            )
+        return encoded
+
+    async def create_invocation(
+        self,
+        function_name: str,
+        payload: Any,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        function_name = self._validate_name(function_name)
+        key = self._normalize_idempotency_key(idempotency_key)
+        payload_json = self._encode_payload(payload)
+        now = self._now()
+        invocation_id = "inv_" + secrets.token_hex(12)
+        async with self.db.transaction() as tx:
+            function_row = await tx.fetchone(
+                "SELECT id FROM functions WHERE name = ?", (function_name,)
+            )
+            if function_row is None:
+                raise NotFoundError(f"function {function_name!r} not found")
+            version_row = await tx.fetchone(_LATEST_VERSION_SQL, (function_row["id"],))
+            if version_row is None:
+                raise NotFoundError(f"function {function_name!r} has no published version")
+            if key is not None:
+                existing = await tx.fetchone(
+                    _INVOCATION_SELECT + " WHERE i.function_id = ? AND i.idempotency_key = ?",
+                    (function_row["id"], key),
+                )
+                if existing is not None:
+                    return existing
+            await tx.execute(
+                "INSERT INTO invocations(id, function_id, version_id, status, payload_json, "
+                "attempts, max_attempts, queued_at, idempotency_key, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)",
+                (
+                    invocation_id,
+                    function_row["id"],
+                    version_row["id"],
+                    payload_json,
+                    self.settings.max_attempts,
+                    now,
+                    key,
+                    now,
+                    now,
+                ),
+            )
+            row = await tx.fetchone(_INVOCATION_SELECT + " WHERE i.id = ?", (invocation_id,))
+            assert row is not None
+            return row
+
+    async def get_invocation(self, invocation_id: str) -> dict[str, Any] | None:
+        return await self.db.fetchone(_INVOCATION_SELECT + " WHERE i.id = ?", (invocation_id,))
+
+    async def list_invocations(
+        self,
+        *,
+        function: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        if not 1 <= limit <= 200:
+            raise InvalidError("limit must be between 1 and 200")
+        if offset < 0:
+            raise InvalidError("offset must be >= 0")
+        if status is not None and status not in INVOCATION_STATUSES:
+            raise InvalidError(f"status must be one of {', '.join(INVOCATION_STATUSES)}")
+        clauses = ["1 = 1"]
+        params: list[Any] = []
+        if function is not None:
+            function = self._validate_name(function)
+            clauses.append("f.name = ?")
+            params.append(function)
+        if status is not None:
+            clauses.append("i.status = ?")
+            params.append(status)
+        params.extend([limit, offset])
+        sql = (
+            _INVOCATION_SELECT
+            + " WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY i.queued_at DESC, i.id DESC LIMIT ? OFFSET ?"
+        )
+        return await self.db.fetchall(sql, tuple(params))
 
     async def get_function(
         self, name: str, *, include_versions: bool = False
